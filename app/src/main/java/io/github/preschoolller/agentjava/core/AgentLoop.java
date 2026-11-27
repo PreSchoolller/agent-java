@@ -22,6 +22,7 @@ import io.github.preschoolller.agentjava.core.events.RoundStarted;
 import io.github.preschoolller.agentjava.core.events.StateEvent;
 import io.github.preschoolller.agentjava.core.events.ToolArgsDelta;
 import io.github.preschoolller.agentjava.core.events.ToolStateChanged;
+import io.github.preschoolller.agentjava.core.events.UserMessageConfirmed;
 import io.github.preschoolller.agentjava.core.events.UserMessageRejected;
 import io.github.preschoolller.agentjava.core.interfaces.HostRequests;
 import io.github.preschoolller.agentjava.core.records.MessageView;
@@ -114,14 +115,11 @@ public class AgentLoop {
     }
 
     public void submit(Conversation conversation, String userInput, boolean regenerate) {
-        if (userInput == null || userInput.isBlank()) {
+        if (!regenerate && (userInput == null || userInput.isBlank())) {
             eventPublisher.publish(seq -> new UserMessageRejected(conversation.getId(), null, "blank input", seq));
             return;
         }
-        if (!regenerate) {
-            addUserMessage(repo, conversation, eventPublisher, userInput);
-        }
-        startAgentLoop(conversation, regenerate, true);
+        tryStartAgentLoop(conversation, regenerate ? RoundCause.REGENERATE : RoundCause.SUBMIT, userInput);
     }
 
     public Map<String, SessionStatus> getSessionStatus(List<Conversation> conversations) {
@@ -146,13 +144,17 @@ public class AgentLoop {
     }
 
     private static void addUserMessage(ConversationRepository repo, Conversation conversation,
-                                       EventPublisher eventPublisher, String userInput) {
+                                       EventPublisher eventPublisher, String userInput, boolean confirm) {
         String conversationId = conversation.getId();
-        eventPublisher.publish(seq -> {
+        MessageAppended published = (MessageAppended) eventPublisher.publish(seq -> {
             Message userMessage = repo.appendMessage(conversationId, Message.Role.ROLE_USER, userInput);
             return new MessageAppended(conversationId,
                     buildMessageView(conversationId, userMessage, MessageState.CONFIRMED), seq);
         });
+        if (confirm) {
+            eventPublisher.publish(seq -> new UserMessageConfirmed(conversationId, null,
+                    published.message().messageId(), seq));
+        }
     }
 
     /** 抢会话锁：抢到返回本链的取消令牌，该会话已在跑返回 null */
@@ -161,14 +163,21 @@ public class AgentLoop {
         return running.putIfAbsent(conversationId, token) == null ? token : null;
     }
 
-    private void startAgentLoop(Conversation conversation, boolean regenerate, boolean submit) {
+    private void tryStartAgentLoop(Conversation conversation, RoundCause roundCause, String userInput) {
         AtomicBoolean token = tryAcquire(conversation.getId());
         if (token == null) {
             return; // 该会话已在生成：正常情况 UI 已拦，这里是后端兜底
         }
-        if (regenerate) {
+        if (RoundCause.SUBMIT.equals(roundCause)) {
+            addUserMessage(repo, conversation, eventPublisher, userInput, true);
+        }
+        if (RoundCause.REGENERATE.equals(roundCause)) {
             repo.removeLastMessage(conversation.getId());
         }
+        startAgentLoop(conversation, roundCause, token);
+    }
+
+    private void startAgentLoop(Conversation conversation, RoundCause roundCause, AtomicBoolean token) {
         LoopConfig loopConfig;
         try {
             loopConfig = buildLoopConfig(conversation);
@@ -179,7 +188,6 @@ public class AgentLoop {
             return;
         }
         // 链配置在此冻结；每轮消息快照在 loop 内取，后台结果补偿续链在 loop 尾部另起
-        RoundCause roundCause = regenerate ? RoundCause.REGENERATE : (submit ? RoundCause.SUBMIT : RoundCause.BACKGROUND);
         eventPublisher.publish(seq -> new RoundStarted(conversation.getId(), roundCause, seq));
         loop(conversation, token, loopConfig);
     }
@@ -237,7 +245,7 @@ public class AgentLoop {
             // 本查必然能看见它留的标记）。生成期间送达的结果在链释放、会话已空闲时补一轮
             // 让模型消化；用户主动停止的链丢弃标记（结果已在历史里，随下一条用户消息自然带上）
             if (pendingBgDelivery.remove(conversation.getId()) && !cancelled.get()) {
-                startAgentLoop(conversation, false, false);
+                tryStartAgentLoop(conversation, RoundCause.BACKGROUND, null);
                 // 抢锁失败：新链已持有会话，其快照必然包含该结果（注入先于标记），不会漏消化
             }
         });
@@ -254,7 +262,7 @@ public class AgentLoop {
     private AiMessage appendUiMessages(Conversation conversation, boolean needCompress) {
         if (needCompress) {
             repo.appendContextMarker(conversation.getId());
-            addUserMessage(repo, conversation, eventPublisher, CONTEXT_CONTINUE_PROMPT);
+            addUserMessage(repo, conversation, eventPublisher, CONTEXT_CONTINUE_PROMPT, false);
         }
         return new AiMessage(conversation.getId());
     }
@@ -492,7 +500,7 @@ public class AgentLoop {
         if (onBackGroundTaskDone(conversation, callId, output, repo, eventPublisher)) {
             String convId = conversation.getId();
             PENDING_BG_DELIVERY.add(convId); // 先记再抢：抢锁失败的间隙由链释放兜底；抢到了由快照对称清除
-            agentLoop.startAgentLoop(conversation, false, false);
+            agentLoop.tryStartAgentLoop(conversation, RoundCause.BACKGROUND, null);
         }
     }
 
@@ -513,7 +521,7 @@ public class AgentLoop {
         boolean killed = changed.state() == ToolState.BG_KILLED;
         String text = (killed ? "【后台任务已终止 id: " : "【后台任务完成 id: ") + callId + "】\n"
                 + (output == null || output.isBlank() ? "(无输出)" : output.strip());
-        addUserMessage(repo, conversation, eventPublisher, text);
+        addUserMessage(repo, conversation, eventPublisher, text, false);
         return true;
     }
 

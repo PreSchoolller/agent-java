@@ -19,6 +19,7 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 
@@ -134,6 +135,6 @@ public class AppViewImpl implements AppView {
         if (messages == null || messages.isEmpty()) {
             return new ArrayList<>();
         }
-        return messages.stream().map(RecordConverter::toMessageView).toList();
+        return messages.stream().map(RecordConverter::toMessageView).filter(Objects::nonNull).toList();
     }
 }

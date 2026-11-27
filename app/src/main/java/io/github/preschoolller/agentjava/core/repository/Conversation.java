@@ -129,13 +129,13 @@ public class Conversation {
         return updatedAt;
     }
 
-    /** 置顶标记：侧栏排序时置顶优先（不 touch，updatedAt 保持"最后消息时间"语义） */
     public boolean isPinned() {
         return pinned;
     }
 
     public void setPinned(boolean pinned) {
         this.pinned = pinned;
+        touch();
     }
 
     public String getWorkspace() {

@@ -112,4 +112,35 @@ public class RecordConverter {
         }
         return result;
     }
+
+    public static ReasoningEffortEnum toRepoReasoningEffort(ReasoningEffort effort) {
+        if (effort == null) {
+            return null;
+        }
+        ReasoningEffortEnum result = null;
+        switch (effort) {
+            case NO -> result = ReasoningEffortEnum.NO;
+            case ON -> result = ReasoningEffortEnum.ON;
+            case OFF -> result = ReasoningEffortEnum.OFF;
+            case LOW -> result = ReasoningEffortEnum.LOW;
+            case HIGH -> result = ReasoningEffortEnum.HIGH;
+            case ULTRA -> result = ReasoningEffortEnum.ULTRA;
+            case MEDIUM -> result = ReasoningEffortEnum.MEDIUM;
+        }
+        return result;
+    }
+
+    public static io.github.preschoolller.agentjava.spi.enums.AgentMode toRepoAgentMode(AgentMode mode) {
+        if (mode == null) {
+            return null;
+        }
+        io.github.preschoolller.agentjava.spi.enums.AgentMode result = null;
+        switch (mode) {
+            case FULL_ACCESS -> result = io.github.preschoolller.agentjava.spi.enums.AgentMode.FULL_ACCESS;
+            case PLAN -> result = io.github.preschoolller.agentjava.spi.enums.AgentMode.PLAN;
+            case EDIT -> result = io.github.preschoolller.agentjava.spi.enums.AgentMode.EDIT;
+            case CHAT -> result = io.github.preschoolller.agentjava.spi.enums.AgentMode.CHAT;
+        }
+        return result;
+    }
 }
