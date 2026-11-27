@@ -11,7 +11,6 @@ import io.github.preschoolller.agentjava.core.interfaces.HostRequests;
 import io.github.preschoolller.agentjava.core.interfaces.RuntimeConfig;
 import io.github.preschoolller.agentjava.core.records.McpServerView;
 import io.github.preschoolller.agentjava.core.records.ProfileView;
-import io.github.preschoolller.agentjava.core.records.SessionSummary;
 import io.github.preschoolller.agentjava.core.records.SessionView;
 import io.github.preschoolller.agentjava.core.records.Snapshot;
 import io.github.preschoolller.agentjava.core.repository.ConversationRepository;
@@ -30,7 +29,6 @@ public class CoreApp implements AgentApp {
 
     public CoreApp() {
         this.conversationRepository = new ConversationRepository();
-        this.appCommands = new AppCommandsImpl();
         AppEventsImpl appEventsImpl = new AppEventsImpl();
         this.appEvents = appEventsImpl;
         HostRequestsImpl hostRequestsImpl = new HostRequestsImpl(appEventsImpl);
@@ -38,13 +36,14 @@ public class CoreApp implements AgentApp {
         this.runtimeConfig = new RuntimeConfigImpl();
         this.agentLoop = new AgentLoop(conversationRepository, appEventsImpl, hostRequestsImpl);
         this.appView = new AppViewImpl(conversationRepository, appEventsImpl, agentLoop);
+        this.appCommands = new AppCommandsImpl(conversationRepository, appEventsImpl, agentLoop);
     }
 
     // ----- AppCommands -----
 
     @Override
-    public CreateSessionResult createSession(String workspace, String reuseIfEmptySessionId) {
-        return appCommands.createSession(workspace, reuseIfEmptySessionId);
+    public CreateSessionResult createSession(String workspace) {
+        return appCommands.createSession(workspace);
     }
 
     @Override
@@ -53,23 +52,18 @@ public class CoreApp implements AgentApp {
     }
 
     @Override
-    public void renameSession(String sessionId, String title) {
+    public boolean renameSession(String sessionId, String title) {
         appCommands.renameSession(sessionId, title);
     }
 
     @Override
-    public void pinSession(String sessionId, boolean pinned) {
+    public boolean pinSession(String sessionId, boolean pinned) {
         appCommands.pinSession(sessionId, pinned);
     }
 
     @Override
-    public void deleteSession(String sessionId) {
+    public boolean deleteSession(String sessionId) {
         appCommands.deleteSession(sessionId);
-    }
-
-    @Override
-    public void deleteSessionIfEmpty(String sessionId) {
-        appCommands.deleteSessionIfEmpty(sessionId);
     }
 
     @Override
@@ -93,22 +87,17 @@ public class CoreApp implements AgentApp {
     }
 
     @Override
-    public void setWorkspace(String sessionId, String workspace) {
-        appCommands.setWorkspace(sessionId, workspace);
-    }
-
-    @Override
-    public void setModel(String sessionId, String profileName, String modelName) {
+    public boolean setModel(String sessionId, String profileName, String modelName) {
         appCommands.setModel(sessionId, profileName, modelName);
     }
 
     @Override
-    public void setReasoningEffort(String sessionId, ReasoningEffort effort) {
+    public boolean setReasoningEffort(String sessionId, ReasoningEffort effort) {
         appCommands.setReasoningEffort(sessionId, effort);
     }
 
     @Override
-    public void setAgentMode(String sessionId, AgentMode mode) {
+    public boolean setAgentMode(String sessionId, AgentMode mode) {
         appCommands.setAgentMode(sessionId, mode);
     }
 

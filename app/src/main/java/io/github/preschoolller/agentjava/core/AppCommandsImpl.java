@@ -1,77 +1,285 @@
 package io.github.preschoolller.agentjava.core;
 
+import io.github.preschoolller.agentjava.core.converter.RecordConverter;
 import io.github.preschoolller.agentjava.core.enums.AgentMode;
 import io.github.preschoolller.agentjava.core.enums.ReasoningEffort;
+import io.github.preschoolller.agentjava.core.enums.SessionStatus;
+import io.github.preschoolller.agentjava.core.events.ConfigChanged;
+import io.github.preschoolller.agentjava.core.events.SessionCreated;
+import io.github.preschoolller.agentjava.core.events.SessionPinned;
+import io.github.preschoolller.agentjava.core.events.SessionRemoved;
+import io.github.preschoolller.agentjava.core.events.SessionRenamed;
+import io.github.preschoolller.agentjava.core.events.StateEvent;
+import io.github.preschoolller.agentjava.core.events.UserMessageRejected;
 import io.github.preschoolller.agentjava.core.interfaces.AppCommands;
+import io.github.preschoolller.agentjava.core.records.SessionSummary;
+import io.github.preschoolller.agentjava.core.repository.AppSettings;
+import io.github.preschoolller.agentjava.core.repository.Conversation;
+import io.github.preschoolller.agentjava.core.repository.ConversationRepository;
+import io.github.preschoolller.agentjava.core.repository.Profile;
+import io.github.preschoolller.agentjava.spi.enums.ReasoningEffortEnum;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 public class AppCommandsImpl implements AppCommands {
+
+    private static final Logger LOG = LoggerFactory.getLogger(AppCommandsImpl.class);
+
+    private final ConversationRepository repo;
+    private final EventPublisher eventPublisher;
+    private final AgentLoop agentLoop;
+    private final AppSettings settings;
+
+    AppCommandsImpl(ConversationRepository conversationRepository, EventPublisher eventPublisher, AgentLoop agentLoop) {
+        this.repo = conversationRepository;
+        this.eventPublisher = eventPublisher;
+        this.agentLoop = agentLoop;
+        settings = AppSettings.get();
+    }
+
     @Override
-    public CreateSessionResult createSession(String workspace, String reuseIfEmptySessionId) {
-        return null;
+    public CreateSessionResult createSession(String workspace) {
+        if (workspace != null) {
+            workspace = checkNonNull(workspace);
+            if (workspace == null) return null;
+        }
+        String finalWorkspace = workspace;
+        StateEvent published = eventPublisher.publish(seq -> {
+            Conversation conversation = repo.newConversation(finalWorkspace);
+            SessionSummary sessionSummary = new SessionSummary(conversation.getId(), conversation.getTitle(),
+                    conversation.isPinned(), conversation.getWorkspace(), SessionStatus.IDLE, conversation.getUpdatedAt());
+            return new SessionCreated(conversation.getId(), sessionSummary, seq);
+        });
+        if (published == null) {
+            LOG.warn("Could not create session with id {}", finalWorkspace);
+            return null;
+        }
+        return new CreateSessionResult(published.sessionId(), false);
+    }
+
+    private String checkNonNull(String workspace) {
+        Path path = Path.of(workspace);
+        path = path.toAbsolutePath().normalize();
+        if (!Files.isDirectory(path)) {
+            LOG.warn("The workspace '{}' is not a directory or do not exist.", workspace);
+            return null;
+        }
+        return path.toString();
     }
 
     @Override
     public String ensureSession(String sessionId, String workspace) {
-        return "";
+        Conversation oldCon = repo.getConversation(sessionId);
+        if (oldCon != null) {
+            return oldCon.getId();
+        }
+        if (workspace != null) {
+            workspace = checkNonNull(workspace);
+            if (workspace == null) return null;
+        }
+        String finalWorkspace = workspace;
+        StateEvent published = eventPublisher.publish(seq -> {
+            Conversation newCon = repo.getOrCreate(sessionId, finalWorkspace);
+            SessionSummary sessionSummary = new SessionSummary(newCon.getId(), newCon.getTitle(),
+                    newCon.isPinned(), newCon.getWorkspace(), SessionStatus.IDLE, newCon.getUpdatedAt());
+            return new SessionCreated(newCon.getId(), sessionSummary, seq);
+        });
+        if (published == null) {
+            LOG.warn("Could not create session with id {}", finalWorkspace);
+            return null;
+        }
+        return sessionId;
     }
 
     @Override
-    public void renameSession(String sessionId, String title) {
-
+    public boolean renameSession(String sessionId, String title) {
+        Conversation conversation = repo.getConversation(sessionId);
+        if (conversation == null) {
+            LOG.warn("The session '{}' does not exist!", sessionId);
+            return false;
+        }
+        StateEvent published = eventPublisher.publish(seq -> {
+            conversation.setTitle(title);
+            return new SessionRenamed(sessionId, conversation.getTitle(), seq);
+        });
+        if (published == null) {
+            LOG.warn("Failed to publish rename session event, session id '{}'!", sessionId);
+            return false;
+        }
+        return true;
     }
 
     @Override
-    public void pinSession(String sessionId, boolean pinned) {
-
+    public boolean pinSession(String sessionId, boolean pinned) {
+        Conversation conversation = repo.getConversation(sessionId);
+        if (conversation == null) {
+            LOG.warn("The session '{}' does not exist!", sessionId);
+            return false;
+        }
+        StateEvent published = eventPublisher.publish(seq -> {
+            conversation.setPinned(pinned);
+            return new SessionPinned(sessionId, pinned, seq);
+        });
+        if (published == null) {
+            LOG.warn("Failed to publish pin session event, session id '{}'!", sessionId);
+            return false;
+        }
+        return true;
     }
 
     @Override
-    public void deleteSession(String sessionId) {
-
-    }
-
-    @Override
-    public void deleteSessionIfEmpty(String sessionId) {
-
+    public boolean deleteSession(String sessionId) {
+        Conversation conversation = repo.getConversation(sessionId);
+        if (conversation == null) {
+            LOG.warn("The session '{}' does not exist!", sessionId);
+            return false;
+        }
+        StateEvent published = eventPublisher.publish(seq -> {
+            repo.remove(sessionId);
+            return new SessionRemoved(sessionId, seq);
+        });
+        if (published == null) {
+            LOG.warn("Failed to publish remove session event, session id '{}'!", sessionId);
+            return false;
+        }
+        return true;
     }
 
     @Override
     public String forkSession(String sessionId, String fromMessageId) {
-        return "";
+        Conversation conversation = repo.getConversation(sessionId);
+        if (conversation == null) {
+            LOG.warn("The session '{}' does not exist!", sessionId);
+            return null;
+        }
+        StateEvent published = eventPublisher.publish(seq -> {
+            Conversation forked = repo.fork(sessionId, fromMessageId);
+            SessionSummary sessionSummary = new SessionSummary(forked.getId(), forked.getTitle(),
+                    forked.isPinned(), forked.getWorkspace(), SessionStatus.IDLE, forked.getUpdatedAt());
+            return new SessionCreated(forked.getId(), sessionSummary, seq);
+        });
+        if (published == null) {
+            LOG.warn("Failed to publish fork session event, session id '{}'!", sessionId);
+            return null;
+        }
+        return published.sessionId();
     }
 
     @Override
     public void submit(String sessionId, String clientMsgId, String text) {
-
+        Conversation conversation = repo.getConversation(sessionId);
+        if (conversation == null) {
+            LOG.warn("The session '{}' does not exist!", sessionId);
+            StateEvent published = eventPublisher.publish(seq -> new UserMessageRejected(sessionId, clientMsgId, "session not found", seq));
+            if (published == null) {
+                LOG.warn("Failed to publish reject session event, session id '{}'!", sessionId);
+            }
+            return;
+        }
+        agentLoop.submit(conversation, text, false);
     }
 
     @Override
     public void regenerate(String sessionId, String fromMessageId) {
-
+        // 这个 fromMessageId 没必要吧？？？看到了回我
+        Conversation conversation = repo.getConversation(sessionId);
+        if (conversation == null) {
+            LOG.warn("The session '{}' does not exist!", sessionId);
+            return;
+        }
+        agentLoop.submit(conversation, null, true);
     }
 
     @Override
     public void cancel(String sessionId) {
-
+        Conversation conversation = repo.getConversation(sessionId);
+        if (conversation == null) {
+            LOG.warn("The session '{}' does not exist!", sessionId);
+            return;
+        }
+        // 只设置状态，事件由 agentloop 发送
+        agentLoop.cancel(sessionId);
     }
 
     @Override
-    public void setWorkspace(String sessionId, String workspace) {
+    public boolean setModel(String sessionId, String profileName, String modelName) {
+        Conversation conversation = repo.getConversation(sessionId);
+        if (conversation == null) {
+            LOG.warn("The session '{}' does not exist!", sessionId);
+            return false;
+        }
+        if (!modelExist(profileName, modelName)) {
+            LOG.warn("The model '{}' from profile '{}' does not exist!", modelName, profileName);
+            return false;
+        }
+        StateEvent published = eventPublisher.publish(seq -> {
+            conversation.setModelOption(profileName, modelName);
+            return new ConfigChanged("model", sessionId, seq);
+        });
+        if (published == null) {
+            LOG.warn("Failed to publish config changed event, session id '{}'!", sessionId);
+            return false;
+        }
+        return true;
+    }
 
+    private boolean modelExist(String profileName, String modelName) {
+        if (profileName == null || profileName.isBlank() || modelName == null ||  modelName.isBlank()) {
+            return false;
+        }
+        Profile profile = settings.getProfile(profileName);
+        if (profile == null) {
+            return false;
+        }
+        return profile.getModels().stream().anyMatch(modelName::equals);
     }
 
     @Override
-    public void setModel(String sessionId, String profileName, String modelName) {
-
+    public boolean setReasoningEffort(String sessionId, ReasoningEffort effort) {
+        ReasoningEffortEnum effortEnum = RecordConverter.toRepoReasoningEffort(effort);
+        if (effortEnum == null) {
+            LOG.warn("The reasoning effort '{}' does not exist!", effort);
+            return false;
+        }
+        Conversation conversation = repo.getConversation(sessionId);
+        if (conversation == null) {
+            LOG.warn("The session '{}' does not exist!", sessionId);
+            return false;
+        }
+        StateEvent published = eventPublisher.publish(seq -> {
+            conversation.setDialogPreferences(effortEnum, conversation.getAgentMode());
+            return new ConfigChanged("reasoning effort", sessionId, seq);
+        });
+        if (published == null) {
+            LOG.warn("Failed to publish config changed event, session id '{}'!", sessionId);
+            return false;
+        }
+        return true;
     }
 
     @Override
-    public void setReasoningEffort(String sessionId, ReasoningEffort effort) {
-
-    }
-
-    @Override
-    public void setAgentMode(String sessionId, AgentMode mode) {
-
+    public boolean setAgentMode(String sessionId, AgentMode mode) {
+        io.github.preschoolller.agentjava.spi.enums.AgentMode agentMode = RecordConverter.toRepoAgentMode(mode);
+        if (agentMode == null) {
+            LOG.warn("The agent mode '{}' does not exist!", agentMode);
+            return false;
+        }
+        Conversation conversation = repo.getConversation(sessionId);
+        if (conversation == null) {
+            LOG.warn("The session '{}' does not exist!", sessionId);
+            return false;
+        }
+        StateEvent published = eventPublisher.publish(seq -> {
+            conversation.setDialogPreferences(conversation.getReasoningEffort(), agentMode);
+            return new ConfigChanged("agent mode", sessionId, seq);
+        });
+        if (published == null) {
+            LOG.warn("Failed to publish config changed event, session id '{}'!", sessionId);
+            return false;
+        }
+        return true;
     }
 }

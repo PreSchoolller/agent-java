@@ -20,13 +20,13 @@ public class AppEventsImpl implements AppEvents, EventPublisher, Runnable {
     private static final int PUBLISH_CAPACITY = 1000;
     private static final int EMPTY_SPACE = 1000;
     private static final Logger LOG = LoggerFactory.getLogger(AppEventsImpl.class);
-    private static final long POLL_MS = 5;
 
     private long seq = 0L;
 
     private final List<EventListener> listeners = new CopyOnWriteArrayList<>();
     private final BlockingQueue<StateEvent> buffer = new ArrayBlockingQueue<>(PUBLISH_CAPACITY);
     private final BlockingQueue<StateEvent> storage = new ArrayBlockingQueue<>(STORAGE_CAPACITY + EMPTY_SPACE);
+    private final Object keepUpLock = new Object();
 
     private int publishDepth = 0;
 
@@ -56,7 +56,11 @@ public class AppEventsImpl implements AppEvents, EventPublisher, Runnable {
             }
         }
         long finalVeryLastSeq = veryLastSeq;
-        read(() -> keepUpAndAdd(finalVeryLastSeq, listener));
+        read(() -> {
+            synchronized (keepUpLock) {
+                keepUpAndAdd(finalVeryLastSeq, listener);
+            }
+        });
         return () -> listeners.remove(listener);
     }
 
@@ -110,7 +114,9 @@ public class AppEventsImpl implements AppEvents, EventPublisher, Runnable {
                 if (storage.size() >= STORAGE_CAPACITY) {
                     makeSpace();
                 }
-                storage.put(event);
+                synchronized (keepUpLock) {
+                    storage.put(event);
+                }
                 for (EventListener listener : listeners) {
                     try {
                         listener.onEvent(event);

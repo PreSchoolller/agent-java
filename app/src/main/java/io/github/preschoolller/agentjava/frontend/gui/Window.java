@@ -510,7 +510,7 @@ public class Window extends JFrame implements Sidebar.Sessions {
         }
         boolean isDefault = workspace == null || workspace.isBlank()
                 || workspace.equals(app.defaultWorkspace());
-        AgentApp.CreateSessionResult result = app.createSession(isDefault ? null : workspace, activeId);
+        AgentApp.CreateSessionResult result = app.createSession(isDefault ? null : workspace);
         reloadSessions();
         loadSession(result.sessionId());
     }

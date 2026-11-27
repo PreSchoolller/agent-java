@@ -196,7 +196,7 @@ public final class TestApp implements AgentApp {
     // ---------- AppCommands ----------
 
     @Override
-    public CreateSessionResult createSession(String workspace, String reuseIfEmptySessionId) {
+    public CreateSessionResult createSession(String workspace) {
         if (reuseIfEmptySessionId != null) {
             Session existing = getConversation(reuseIfEmptySessionId);
             if (existing != null && existing.getMessages().isEmpty()) {
@@ -220,7 +220,7 @@ public final class TestApp implements AgentApp {
     }
 
     @Override
-    public void renameSession(String sessionId, String title) {
+    public boolean renameSession(String sessionId, String title) {
         Session session = getConversation(sessionId);
         if (session != null) {
             session.setTitle(title);
@@ -228,12 +228,12 @@ public final class TestApp implements AgentApp {
     }
 
     @Override
-    public void pinSession(String sessionId, boolean pinned) {
+    public boolean pinSession(String sessionId, boolean pinned) {
         setPinned(sessionId, pinned);
     }
 
     @Override
-    public void deleteSession(String sessionId) {
+    public boolean deleteSession(String sessionId) {
         sessions.removeIf(session -> session.getId().equals(sessionId));
         if (sessionId != null && sessionId.equals(activeId)) {
             activeId = sessions.isEmpty() ? null : sessions.get(0).getId();
@@ -288,7 +288,7 @@ public final class TestApp implements AgentApp {
     }
 
     @Override
-    public void setModel(String sessionId, String profileName, String modelName) {
+    public boolean setModel(String sessionId, String profileName, String modelName) {
         Session session = getConversation(sessionId);
         if (session != null) {
             session.modelProfile = profileName;
@@ -297,7 +297,7 @@ public final class TestApp implements AgentApp {
     }
 
     @Override
-    public void setReasoningEffort(String sessionId, ReasoningEffort effort) {
+    public boolean setReasoningEffort(String sessionId, ReasoningEffort effort) {
         Session session = getConversation(sessionId);
         if (session != null) {
             session.effort = effort;
@@ -305,7 +305,7 @@ public final class TestApp implements AgentApp {
     }
 
     @Override
-    public void setAgentMode(String sessionId, AgentMode mode) {
+    public boolean setAgentMode(String sessionId, AgentMode mode) {
         Session session = getConversation(sessionId);
         if (session != null) {
             session.mode = mode;

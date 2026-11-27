@@ -5,17 +5,15 @@ import io.github.preschoolller.agentjava.core.enums.ReasoningEffort;
 
 public interface AppCommands {
     // 会话
-    CreateSessionResult createSession(String workspace, String reuseIfEmptySessionId); // null = 永不复用
+    CreateSessionResult createSession(String workspace); // null = 永不复用
 
     String ensureSession(String sessionId, String workspace);
 
-    void renameSession(String sessionId, String title);
+    boolean renameSession(String sessionId, String title);
 
-    void pinSession(String sessionId, boolean pinned);
+    boolean pinSession(String sessionId, boolean pinned);
 
-    void deleteSession(String sessionId);
-
-    void deleteSessionIfEmpty(String sessionId);      // 前端切走时调，幂等
+    boolean deleteSession(String sessionId);
 
     String forkSession(String sessionId, String fromMessageId);
 
@@ -27,13 +25,11 @@ public interface AppCommands {
     void cancel(String sessionId);
 
     // 会话级配置
-    void setWorkspace(String sessionId, String workspace);
+    boolean setModel(String sessionId, String profileName, String modelName);
 
-    void setModel(String sessionId, String profileName, String modelName);
+    boolean setReasoningEffort(String sessionId, ReasoningEffort effort);   // null = 回落全局默认
 
-    void setReasoningEffort(String sessionId, ReasoningEffort effort);   // null = 回落全局默认
-
-    void setAgentMode(String sessionId, AgentMode mode);                 // null = 同上
+    boolean setAgentMode(String sessionId, AgentMode mode);                 // null = 同上
 
     record CreateSessionResult(String sessionId, boolean reused) {
     }
