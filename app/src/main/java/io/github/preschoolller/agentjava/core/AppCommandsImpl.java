@@ -23,10 +23,12 @@ import org.slf4j.LoggerFactory;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.regex.Pattern;
 
 public class AppCommandsImpl implements AppCommands {
 
     private static final Logger LOG = LoggerFactory.getLogger(AppCommandsImpl.class);
+    private static final Pattern EXTERNAL_ID = Pattern.compile("[A-Za-z0-9_-]{1,128}");
 
     private final ConversationRepository repo;
     private final EventPublisher eventPublisher;
@@ -61,8 +63,13 @@ public class AppCommandsImpl implements AppCommands {
     }
 
     private String checkNonNull(String workspace) {
-        Path path = Path.of(workspace);
-        path = path.toAbsolutePath().normalize();
+        Path path;
+        try {
+            path = Path.of(workspace).toAbsolutePath().normalize();
+        } catch (RuntimeException e) {
+            LOG.warn("The workspace '{}' is not a valid path: {}", workspace, e.getMessage());
+            return null;
+        }
         if (!Files.isDirectory(path)) {
             LOG.warn("The workspace '{}' is not a directory or do not exist.", workspace);
             return null;
@@ -72,6 +79,11 @@ public class AppCommandsImpl implements AppCommands {
 
     @Override
     public String ensureSession(String sessionId, String workspace) {
+        // 外部 id 直接用作 sessions/ 下的文件名：限制字符集，避免非法路径/目录穿越
+        if (sessionId == null || !EXTERNAL_ID.matcher(sessionId).matches()) {
+            throw new IllegalArgumentException(
+                    "sessionId 只能由字母、数字、下划线、连字符组成（1-128 位）：" + sessionId);
+        }
         Conversation oldCon = repo.getConversation(sessionId);
         if (oldCon != null) {
             return oldCon.getId();
@@ -96,13 +108,17 @@ public class AppCommandsImpl implements AppCommands {
 
     @Override
     public boolean renameSession(String sessionId, String title) {
+        if (title == null || title.isBlank()) {
+            LOG.warn("The title for session '{}' is blank!", sessionId);
+            return false;
+        }
         Conversation conversation = repo.getConversation(sessionId);
         if (conversation == null) {
             LOG.warn("The session '{}' does not exist!", sessionId);
             return false;
         }
         StateEvent published = eventPublisher.publish(seq -> {
-            conversation.setTitle(title);
+            repo.rename(sessionId, title);   // 改字段 + 落盘（setTitle 只改内存）
             return new SessionRenamed(sessionId, conversation.getTitle(), seq);
         });
         if (published == null) {
@@ -120,7 +136,7 @@ public class AppCommandsImpl implements AppCommands {
             return false;
         }
         StateEvent published = eventPublisher.publish(seq -> {
-            conversation.setPinned(pinned);
+            repo.setPinned(sessionId, pinned);   // 改字段 + 落盘（setPinned 只改内存）
             return new SessionPinned(sessionId, pinned, seq);
         });
         if (published == null) {
@@ -157,12 +173,15 @@ public class AppCommandsImpl implements AppCommands {
         }
         StateEvent published = eventPublisher.publish(seq -> {
             Conversation forked = repo.fork(sessionId, fromMessageId);
+            if (forked == null) {
+                return null;   // 分叉点不存在/不是 AI 消息：不产生事件
+            }
             SessionSummary sessionSummary = new SessionSummary(forked.getId(), forked.getTitle(),
                     forked.isPinned(), forked.getWorkspace(), SessionStatus.IDLE, forked.getUpdatedAt());
             return new SessionCreated(forked.getId(), sessionSummary, seq);
         });
         if (published == null) {
-            LOG.warn("Failed to publish fork session event, session id '{}'!", sessionId);
+            LOG.warn("Failed to fork session '{}' from message '{}'", sessionId, fromMessageId);
             return null;
         }
         return published.sessionId();

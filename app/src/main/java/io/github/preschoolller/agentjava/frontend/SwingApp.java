@@ -36,7 +36,8 @@ public final class SwingApp {
             SwingRenderer renderer = new SwingRenderer(window, app);
             if (app != null) {
                 try {
-                    app.subscribe(0, renderer);
+                    // -1 = 还没看过任何事件（seq 从 0 开始），回放时不会漏掉第一条
+                    app.subscribe(-1, renderer);
                 } catch (RuntimeException e) {
                     LOG.error("订阅事件流失败", e);
                     window.showNotice(null, "订阅事件流失败：" + e.getMessage());
