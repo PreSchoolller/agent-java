@@ -1,5 +1,7 @@
 package io.github.preschoolller.agentjava.core.repository;
 
+import io.github.preschoolller.agentjava.core.enums.AgentMode;
+import io.github.preschoolller.agentjava.core.enums.ReasoningEffort;
 import io.github.preschoolller.agentjava.spi.common.Constants;
 
 import java.io.IOException;
@@ -21,7 +23,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * 应用设置（单例）：持久化到 ~/.agentjava/settings.properties。
  * 结构：若干套命名配置方案（Profile，后端请求参数）+ 各 API 类型的 provider 选择 + 全局 UI 偏好（正文字号）。
  * 落盘格式：profileNames（逗号连接保持顺序）、profile.&lt;名&gt;.&lt;字段&gt; 前缀键、activeProvider.&lt;apiType&gt;、
- * activeContextHandler（选用的上下文管理处理器，缺键=不启用）；
+ * activeContextHandler（选用的上下文管理处理器，缺键=不启用）、default.reasoningEffort / default.agentMode
+ * （会话未盖戳时的全局回落值）、plugin-properties.&lt;插件名&gt; 与 tool.&lt;工具id&gt;.&lt;键&gt;（工具侧持久化槽）；
  * v1 之前的平面键（backendUrl/model/...）在 load 时自动迁移进"默认"方案，下次 save 覆写消失。
  * 没有活动方案概念：用哪套配置由输入区选中的模型所属方案决定（跨方案路由见 Main.streamReply）。
  * 设置面板（SettingsDialog）编辑方案，监听 fireChanged 感知变化。
@@ -33,6 +36,8 @@ public final class AppSettings {
     /** 默认方案名：首次启动与旧配置迁移时创建 */
     public static final String DEFAULT_PROFILE_NAME = "默认";
     public static final String PLUGIN_PROPERTIES = "plugin-properties.";
+    /** 工具持久化属性的完整键前缀（tool.<toolId>.<key>），与上面插件输入共用待落盘区、互不重叠 */
+    public static final String TOOL_PROPERTY_PREFIX = "tool.";
 
     private static AppSettings instance;
 
@@ -95,6 +100,12 @@ public final class AppSettings {
     /** 选用的可修改上下文处理器名（上下文页单选落盘，全局不随方案）；null/空白=不启用，
      *  消息原样发出。名字是否在注册表里由后端消费时兜底 */
     private String activeContextHandler;
+
+    /** 全局默认思考强度：会话未盖戳时的回落值（RuntimeConfig.defaultEffort） */
+    private ReasoningEffort defaultReasoningEffort = ReasoningEffort.HIGH;
+
+    /** 全局默认权限模式：会话未盖戳时的回落值（RuntimeConfig.defaultMode） */
+    private AgentMode defaultAgentMode = AgentMode.EDIT;
 
     /** MCP 服务器名单（设置面板「MCP」页编辑，mcpServers 键整块 JSON 落盘）。
      *  后端经 getMcpServers() 读名单建连，发现的工具以 mcp__<服务名>__<工具名> 注册进
@@ -268,6 +279,26 @@ public final class AppSettings {
     /** 设置选用的上下文处理器；null/空白=不启用（清除）。名字是否在注册表里由后端消费时兜底 */
     public void setActiveContextHandler(String name) {
         activeContextHandler = name == null || name.isBlank() ? null : name.strip();
+    }
+
+    /** 全局默认思考强度（会话未盖戳时的回落值） */
+    public ReasoningEffort getDefaultReasoningEffort() {
+        return defaultReasoningEffort;
+    }
+
+    /** 写全局默认思考强度；null=回落内置默认（HIGH） */
+    public void setDefaultReasoningEffort(ReasoningEffort effort) {
+        defaultReasoningEffort = effort == null ? ReasoningEffort.HIGH : effort;
+    }
+
+    /** 全局默认权限模式（会话未盖戳时的回落值） */
+    public AgentMode getDefaultAgentMode() {
+        return defaultAgentMode;
+    }
+
+    /** 写全局默认权限模式；null=回落内置默认（EDIT） */
+    public void setDefaultAgentMode(AgentMode mode) {
+        defaultAgentMode = mode == null ? AgentMode.EDIT : mode;
     }
 
     // —— 全局 UI 偏好 ——
@@ -652,6 +683,9 @@ public final class AppSettings {
         if (activeContextHandler != null) {
             properties.setProperty("activeContextHandler", activeContextHandler);
         }
+        // 会话未盖戳时的全局回落值（默认 HIGH / EDIT，与输入区初次选中的档位一致）
+        properties.setProperty("default.reasoningEffort", defaultReasoningEffort.name());
+        properties.setProperty("default.agentMode", defaultAgentMode.name());
         // MCP 服务器名单（MCP 页编辑）：空名单不落键（缺键=没有服务器）
         if (!mcpServers.isEmpty()) {
             StringBuilder mcpJson = new StringBuilder("[");
@@ -756,6 +790,11 @@ public final class AppSettings {
         // 上下文管理处理器选择（全局，不随方案）：缺键/空白=不启用
         String contextHandler = properties.getProperty("activeContextHandler");
         activeContextHandler = contextHandler == null || contextHandler.isBlank() ? null : contextHandler.strip();
+        // 全局回落值：缺键/手工改坏都落内置默认，不炸启动
+        defaultReasoningEffort = loadEnum(ReasoningEffort.class,
+                properties.getProperty("default.reasoningEffort"), ReasoningEffort.HIGH);
+        defaultAgentMode = loadEnum(AgentMode.class,
+                properties.getProperty("default.agentMode"), AgentMode.EDIT);
         // MCP 服务器名单：缺键=没有；坏 JSON/坏条目宽容处理——坏 JSON 整块丢，名字空白的条目丢弃
         mcpServers = new ArrayList<>();
         String mcpRaw = properties.getProperty("mcpServers");
@@ -809,11 +848,13 @@ public final class AppSettings {
                 profiles.put(DEFAULT_PROFILE_NAME, new Profile());
             }
         }
-        // 插件持久化交互输入（plugin-properties.<插件name()>）：泛化键不逐个解析，整段收进
-        // 待落盘 map。必须回填——save() 是"从模型重建整份文件"，只留在 properties 快照里的
-        // 键活不过启动后第一次防抖落盘（现象：关应用时文件里有、重启后被自己的 save 抹掉）
+        // 插件持久化交互输入（plugin-properties.<插件name()>）与工具持久化属性（tool.<id>.<key>）：
+        // 泛化键不逐个解析，整段收进待落盘 map。必须回填——save() 是"从模型重建整份文件"，只留在
+        // properties 快照里的键活不过启动后第一次防抖落盘（现象：关应用时文件里有、重启后被自己的 save 抹掉）
         for (String key : properties.stringPropertyNames()) {
-            if (key.startsWith(PLUGIN_PROPERTIES) && key.length() > PLUGIN_PROPERTIES.length()) {
+            boolean pluginInput = key.startsWith(PLUGIN_PROPERTIES) && key.length() > PLUGIN_PROPERTIES.length();
+            boolean toolProperty = key.startsWith(TOOL_PROPERTY_PREFIX) && key.length() > TOOL_PROPERTY_PREFIX.length();
+            if (pluginInput || toolProperty) {
                 toolProperties.put(key, properties.getProperty(key));
             }
         }
@@ -894,6 +935,18 @@ public final class AppSettings {
         }
     }
 
+    /** 枚举配置项：缺键/非法值（手工改坏、旧版本残留）一律落 fallback，不炸启动 */
+    private static <E extends Enum<E>> E loadEnum(Class<E> type, String raw, E fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Enum.valueOf(type, raw.strip());
+        } catch (IllegalArgumentException e) {
+            return fallback;
+        }
+    }
+
     /**
      * 读插件的持久化交互输入（键 plugin-properties.前缀 + 插件 name()，后端经
      * PluginManager.getPersistentPluginInput → PluginBase.getPersistentInput 消费）。读的是最近一次
@@ -912,5 +965,38 @@ public final class AppSettings {
      */
     public void setPersistentPluginInput(String pluginName, String input) {
         toolProperties.put(PLUGIN_PROPERTIES + pluginName, input);
+    }
+
+    /**
+     * 读工具持久化属性（完整键 tool.&lt;toolId&gt;.&lt;key&gt;，与插件输入共用待落盘区、前缀互不重叠）。
+     * 与 {@link #getPersistentPluginInput} 同一约定：读的是最近一次 save() 后的快照，未配置返回 null。
+     */
+    public String getToolProperty(String toolId, String key) {
+        String fullKey = toolPropertyKey(toolId, key);
+        return fullKey == null ? null : properties.getProperty(fullKey);
+    }
+
+    /**
+     * 写工具持久化属性（只进待落盘区，save() 时合并进 properties）。
+     * value 为 null = 删除该键（下次 save 后文件里不再出现）。
+     */
+    public void setToolProperty(String toolId, String key, String value) {
+        String fullKey = toolPropertyKey(toolId, key);
+        if (fullKey == null) {
+            return;
+        }
+        if (value == null) {
+            toolProperties.remove(fullKey);
+        } else {
+            toolProperties.put(fullKey, value);
+        }
+    }
+
+    /** 拼完整键；toolId/key 任一空白返回 null（调用方按"没配"处理） */
+    private static String toolPropertyKey(String toolId, String key) {
+        if (toolId == null || toolId.isBlank() || key == null || key.isBlank()) {
+            return null;
+        }
+        return TOOL_PROPERTY_PREFIX + toolId.strip() + "." + key.strip();
     }
 }

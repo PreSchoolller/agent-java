@@ -330,11 +330,13 @@ public class AgentLoop {
             }
         }
         Provider provider = ProviderFactory.createProvider(profile.getApiType());
-        // 思考强度/权限模式读会话记忆；旧会话没盖过戳（字段 null）回落输入区当前值
+        // 思考强度/权限模式读会话记忆；旧会话没盖过戳（字段 null）回落全局默认（RuntimeConfig.defaultEffort/defaultMode）
         ReasoningEffortEnum re = conversation.getReasoningEffort() != null
-                ? conversation.getReasoningEffort() : ReasoningEffortEnum.ULTRA;
+                ? conversation.getReasoningEffort()
+                : RecordConverter.toRepoReasoningEffort(appSettings.getDefaultReasoningEffort());
         AgentMode mode = conversation.getAgentMode() != null
-                ? conversation.getAgentMode() : AgentMode.EDIT;
+                ? conversation.getAgentMode()
+                : RecordConverter.toRepoAgentMode(appSettings.getDefaultAgentMode());
         // 纯聊天不挂工具，工作区无所谓（保持 null：不建目录、系统提示词不注入）
         String workspace = AgentMode.CHAT == mode ? null : resolveWorkspace(conversation);
         String key = profile.getKey();

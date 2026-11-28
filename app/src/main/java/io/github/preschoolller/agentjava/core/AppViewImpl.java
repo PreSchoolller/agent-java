@@ -10,6 +10,7 @@ import io.github.preschoolller.agentjava.core.records.SessionSummary;
 import io.github.preschoolller.agentjava.core.records.SessionView;
 import io.github.preschoolller.agentjava.core.records.Snapshot;
 import io.github.preschoolller.agentjava.core.records.UsageView;
+import io.github.preschoolller.agentjava.core.repository.AppSettings;
 import io.github.preschoolller.agentjava.core.repository.Conversation;
 import io.github.preschoolller.agentjava.core.repository.ConversationRepository;
 import io.github.preschoolller.agentjava.core.repository.Message;
@@ -126,8 +127,13 @@ public class AppViewImpl implements AppView {
         String workspace =  conversation.getWorkspace();
         String modelName = conversation.getModelName();
         String modelProfile  = conversation.getModelProfile();
-        ReasoningEffort effort = RecordConverter.toReasoningEffort(conversation.getReasoningEffort());
-        AgentMode mode = RecordConverter.toAgentMode(conversation.getAgentMode());
+        // effort/mode 是生效值不是存储值：会话没盖过戳时回落全局默认，保持非空（前端按它渲染选中项）
+        ReasoningEffort effort = conversation.getReasoningEffort() == null
+                ? AppSettings.get().getDefaultReasoningEffort()
+                : RecordConverter.toReasoningEffort(conversation.getReasoningEffort());
+        AgentMode mode = conversation.getAgentMode() == null
+                ? AppSettings.get().getDefaultAgentMode()
+                : RecordConverter.toAgentMode(conversation.getAgentMode());
         return new SessionView(id, title, workspace, status, modelName, modelProfile, effort, mode, usageView, messageViews, seq);
     }
 

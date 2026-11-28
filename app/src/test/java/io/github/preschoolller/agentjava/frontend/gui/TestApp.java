@@ -197,14 +197,7 @@ public final class TestApp implements AgentApp {
 
     @Override
     public CreateSessionResult createSession(String workspace) {
-        if (reuseIfEmptySessionId != null) {
-            Session existing = getConversation(reuseIfEmptySessionId);
-            if (existing != null && existing.getMessages().isEmpty()) {
-                existing.setWorkspace(workspace);
-                activeId = existing.getId();
-                return new CreateSessionResult(existing.getId(), true);
-            }
-        }
+        // 会话在"发第一条消息"时才建（前端编排两次调用），这里只负责真的建一个
         return new CreateSessionResult(newConversation(workspace).getId(), false);
     }
 
@@ -222,30 +215,35 @@ public final class TestApp implements AgentApp {
     @Override
     public boolean renameSession(String sessionId, String title) {
         Session session = getConversation(sessionId);
-        if (session != null) {
-            session.setTitle(title);
+        if (session == null) {
+            return false;
         }
+        session.setTitle(title);
+        return true;
     }
 
     @Override
     public boolean pinSession(String sessionId, boolean pinned) {
+        if (getConversation(sessionId) == null) {
+            return false;
+        }
         setPinned(sessionId, pinned);
+        return true;
     }
 
     @Override
     public boolean deleteSession(String sessionId) {
-        sessions.removeIf(session -> session.getId().equals(sessionId));
-        if (sessionId != null && sessionId.equals(activeId)) {
+        if (sessionId == null) {
+            return false;
+        }
+        boolean removed = sessions.removeIf(session -> session.getId().equals(sessionId));
+        if (!removed) {
+            return false;
+        }
+        if (sessionId.equals(activeId)) {
             activeId = sessions.isEmpty() ? null : sessions.get(0).getId();
         }
-    }
-
-    @Override
-    public void deleteSessionIfEmpty(String sessionId) {
-        Session session = getConversation(sessionId);
-        if (session != null && session.getMessages().isEmpty()) {
-            deleteSession(sessionId);
-        }
+        return true;
     }
 
     @Override
@@ -280,36 +278,34 @@ public final class TestApp implements AgentApp {
     }
 
     @Override
-    public void setWorkspace(String sessionId, String workspace) {
-        Session session = getConversation(sessionId);
-        if (session != null) {
-            session.setWorkspace(workspace);
-        }
-    }
-
-    @Override
     public boolean setModel(String sessionId, String profileName, String modelName) {
         Session session = getConversation(sessionId);
-        if (session != null) {
-            session.modelProfile = profileName;
-            session.modelName = modelName;
+        if (session == null) {
+            return false;
         }
+        session.modelProfile = profileName;
+        session.modelName = modelName;
+        return true;
     }
 
     @Override
     public boolean setReasoningEffort(String sessionId, ReasoningEffort effort) {
         Session session = getConversation(sessionId);
-        if (session != null) {
-            session.effort = effort;
+        if (session == null) {
+            return false;
         }
+        session.effort = effort;
+        return true;
     }
 
     @Override
     public boolean setAgentMode(String sessionId, AgentMode mode) {
         Session session = getConversation(sessionId);
-        if (session != null) {
-            session.mode = mode;
+        if (session == null) {
+            return false;
         }
+        session.mode = mode;
+        return true;
     }
 
     // ---------- AppEvents ----------

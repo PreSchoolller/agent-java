@@ -5,18 +5,23 @@ import io.github.preschoolller.agentjava.core.enums.MessageState;
 import io.github.preschoolller.agentjava.core.enums.ReasoningEffort;
 import io.github.preschoolller.agentjava.core.enums.Role;
 import io.github.preschoolller.agentjava.core.enums.ToolState;
+import io.github.preschoolller.agentjava.core.records.McpServerView;
 import io.github.preschoolller.agentjava.core.records.MessageView;
 import io.github.preschoolller.agentjava.core.records.ModelView;
 import io.github.preschoolller.agentjava.core.records.ProfileView;
 import io.github.preschoolller.agentjava.core.records.ToolView;
 import io.github.preschoolller.agentjava.core.records.UsageView;
 import io.github.preschoolller.agentjava.core.repository.Conversation;
+import io.github.preschoolller.agentjava.core.repository.McpServer;
 import io.github.preschoolller.agentjava.core.repository.Message;
 import io.github.preschoolller.agentjava.core.repository.ModelMeta;
 import io.github.preschoolller.agentjava.core.repository.Profile;
 import io.github.preschoolller.agentjava.spi.enums.ReasoningEffortEnum;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -191,7 +196,8 @@ public class RecordConverter {
         profile.setBackendUrl(view.backendUrl());
         profile.setKey(view.key() != null ? view.key() : option.map(Profile::getKey).orElse(null));
         profile.setModel(view.model());
-        profile.setModelMetas(view.models().stream().map(RecordConverter::toModelMeta).filter(Objects::nonNull).toList());
+        profile.setModelMetas(view.models() == null ? List.of()
+                : view.models().stream().map(RecordConverter::toModelMeta).filter(Objects::nonNull).toList());
         profile.setTemperature(view.temperature());
         profile.setMaxTokens(view.maxTokens());
         profile.setSystemPrompt(view.systemPrompt());
@@ -210,5 +216,106 @@ public class RecordConverter {
         modelMeta.setText(view.text());
         modelMeta.setImage(view.image());
         return modelMeta;
+    }
+
+    // ---------- MCP 服务器：投影 ↔ 配置条目 ----------
+
+    /**
+     * 配置条目 → 投影。{@code headers} / {@code env} 里承载授权的键按 {@link #isSensitiveKey} 判据剔除
+     * （读侧不回传密钥，与 {@link ProfileView#key()} 同一约定）。
+     */
+    public static McpServerView toMcpServerView(McpServer server) {
+        if (server == null) {
+            return null;
+        }
+        return new McpServerView(server.getName(), server.getTransport(), server.getProtocol(),
+                server.isEnabled(), server.getCommand(), server.getArgs(),
+                withoutSensitive(server.getEnv()), server.getUrl(), withoutSensitive(server.getHeaders()));
+    }
+
+    /**
+     * 投影 → 配置条目。{@code oldMayNull} 是同名的已落库条目：授权键读侧缺失，保存时必须用旧值补回
+     * （投影里传 null 的 map 整体保留旧值；传了 map 时，其中空白值也按「不更改」处理）。
+     */
+    public static McpServer toMcpServer(McpServerView view, McpServer oldMayNull) {
+        if (view == null) {
+            return null;
+        }
+        McpServer server = new McpServer();
+        server.setName(view.name());
+        server.setTransport(view.transport());
+        server.setProtocol(view.protocol());
+        server.setEnabled(view.enabled());
+        server.setCommand(view.command());
+        server.setArgs(view.args());
+        server.setUrl(view.url());
+        server.setEnv(mergeSensitive(oldMayNull == null ? null : oldMayNull.getEnv(), view.env()));
+        server.setHeaders(mergeSensitive(oldMayNull == null ? null : oldMayNull.getHeaders(), view.headers()));
+        return server;
+    }
+
+    /**
+     * 承载授权的键判据：名字里带这些词的都当密钥，读侧不回传。
+     * 故意按「名字」而不是按具体服务：不同 MCP 服务的鉴权头五花八门，漏一个就等于把密钥吐给前端。
+     */
+    public static boolean isSensitiveKey(String key) {
+        if (key == null) {
+            return false;
+        }
+        String normalized = key.toLowerCase(Locale.ROOT);
+        return normalized.contains("authorization")
+                || normalized.contains("token")
+                || normalized.contains("api-key")
+                || normalized.contains("apikey")
+                || normalized.contains("api_key")
+                || normalized.contains("secret")
+                || normalized.contains("password")
+                || normalized.contains("credential")
+                || normalized.contains("cookie");
+    }
+
+    private static Map<String, String> withoutSensitive(Map<String, String> values) {
+        Map<String, String> visible = new LinkedHashMap<>();
+        if (values == null) {
+            return visible;
+        }
+        for (Map.Entry<String, String> entry : values.entrySet()) {
+            if (!isSensitiveKey(entry.getKey())) {
+                visible.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return visible;
+    }
+
+    /** 合并规则：submitted 为 null = 整份保留旧值；否则以提交的键值为主，授权键缺失/空白时回落旧值 */
+    private static Map<String, String> mergeSensitive(Map<String, String> old, Map<String, String> submitted) {
+        if (submitted == null) {
+            return old == null ? new LinkedHashMap<>() : old;
+        }
+        Map<String, String> merged = new LinkedHashMap<>();
+        if (old != null) {
+            for (Map.Entry<String, String> entry : old.entrySet()) {
+                String key = entry.getKey();
+                if (isSensitiveKey(key) && !submitted.containsKey(key)) {
+                    merged.put(key, entry.getValue()); // 读侧被剔除的授权值：原样留着
+                }
+            }
+        }
+        for (Map.Entry<String, String> entry : submitted.entrySet()) {
+            String key = entry.getKey();
+            String value = entry.getValue();
+            if (key == null || key.isBlank()) {
+                continue;
+            }
+            boolean keepOld = value == null || value.isBlank();
+            if (keepOld && isSensitiveKey(key) && old != null && old.containsKey(key)) {
+                merged.put(key, old.get(key)); // 空白 = 不更改已落库的密钥
+                continue;
+            }
+            if (value != null) {
+                merged.put(key, value);
+            }
+        }
+        return merged;
     }
 }
