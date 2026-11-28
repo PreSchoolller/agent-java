@@ -33,7 +33,7 @@ public class CoreApp implements AgentApp {
         this.appEvents = appEventsImpl;
         HostRequestsImpl hostRequestsImpl = new HostRequestsImpl(appEventsImpl);
         this.hostRequests = hostRequestsImpl;
-        this.runtimeConfig = new RuntimeConfigImpl(conversationRepository, appEventsImpl);
+        this.runtimeConfig = new RuntimeConfigImpl(appEventsImpl);
         this.agentLoop = new AgentLoop(conversationRepository, appEventsImpl, hostRequestsImpl);
         this.appView = new AppViewImpl(conversationRepository, appEventsImpl, agentLoop);
         this.appCommands = new AppCommandsImpl(conversationRepository, appEventsImpl, agentLoop);
@@ -53,17 +53,17 @@ public class CoreApp implements AgentApp {
 
     @Override
     public boolean renameSession(String sessionId, String title) {
-        appCommands.renameSession(sessionId, title);
+        return appCommands.renameSession(sessionId, title);
     }
 
     @Override
     public boolean pinSession(String sessionId, boolean pinned) {
-        appCommands.pinSession(sessionId, pinned);
+        return appCommands.pinSession(sessionId, pinned);
     }
 
     @Override
     public boolean deleteSession(String sessionId) {
-        appCommands.deleteSession(sessionId);
+        return appCommands.deleteSession(sessionId);
     }
 
     @Override
@@ -88,17 +88,17 @@ public class CoreApp implements AgentApp {
 
     @Override
     public boolean setModel(String sessionId, String profileName, String modelName) {
-        appCommands.setModel(sessionId, profileName, modelName);
+        return appCommands.setModel(sessionId, profileName, modelName);
     }
 
     @Override
     public boolean setReasoningEffort(String sessionId, ReasoningEffort effort) {
-        appCommands.setReasoningEffort(sessionId, effort);
+        return appCommands.setReasoningEffort(sessionId, effort);
     }
 
     @Override
     public boolean setAgentMode(String sessionId, AgentMode mode) {
-        appCommands.setAgentMode(sessionId, mode);
+        return appCommands.setAgentMode(sessionId, mode);
     }
 
     // ----- HostRequests -----
