@@ -56,10 +56,11 @@ public class AppEventsImpl implements AppEvents, EventPublisher, Runnable {
             }
         }
         long finalVeryLastSeq = veryLastSeq;
-        read(() -> {
+        read(boundary -> {
             synchronized (keepUpLock) {
                 keepUpAndAdd(finalVeryLastSeq, listener);
             }
+            return null;
         });
         return () -> listeners.remove(listener);
     }
@@ -101,9 +102,8 @@ public class AppEventsImpl implements AppEvents, EventPublisher, Runnable {
     }
 
     @Override
-    public synchronized long read(Runnable runnable) {
-        runnable.run();
-        return seq - 1;
+    public synchronized <T> T read(Function<Long, T> function) {
+        return function.apply(seq - 1);
     }
 
     @Override

@@ -6,6 +6,7 @@ import io.github.preschoolller.agentjava.core.records.ModelView;
 import io.github.preschoolller.agentjava.core.records.ProfileView;
 import io.github.preschoolller.agentjava.core.records.SessionSummary;
 import io.github.preschoolller.agentjava.core.records.SessionView;
+import io.github.preschoolller.agentjava.core.records.Snapshot;
 import io.github.preschoolller.agentjava.core.records.UsageView;
 import io.github.preschoolller.agentjava.frontend.adapter.Message;
 import io.github.preschoolller.agentjava.frontend.adapter.ViewAdapter;
@@ -511,6 +512,10 @@ public class Window extends JFrame implements Sidebar.Sessions {
         boolean isDefault = workspace == null || workspace.isBlank()
                 || workspace.equals(app.defaultWorkspace());
         AgentApp.CreateSessionResult result = app.createSession(isDefault ? null : workspace);
+        if (result == null) {
+            showNotice(null, "新建对话失败：工作区不可用。");
+            return;
+        }
         reloadSessions();
         loadSession(result.sessionId());
     }
@@ -1443,7 +1448,8 @@ public class Window extends JFrame implements Sidebar.Sessions {
 
     /** 重拉会话列表（命令回执或事件到达后调用） */
     public void reloadSessions() {
-        sessionSummaries = app == null ? List.of() : app.snapshot().sessions();
+        Snapshot snapshot = app == null ? null : app.snapshot();
+        sessionSummaries = snapshot == null ? List.of() : snapshot.sessions();
         if (sidebar != null) {
             sidebar.refresh();
         }
@@ -1476,7 +1482,8 @@ public class Window extends JFrame implements Sidebar.Sessions {
     @Override
     public List<SessionSummary> sessions() {
         // 实时拉投影：外部（测试/插件）新建或改名后，侧栏下一次刷新就能看到
-        sessionSummaries = app == null ? List.of() : app.snapshot().sessions();
+        Snapshot snapshot = app == null ? null : app.snapshot();
+        sessionSummaries = snapshot == null ? List.of() : snapshot.sessions();
         return sessionSummaries;
     }
 

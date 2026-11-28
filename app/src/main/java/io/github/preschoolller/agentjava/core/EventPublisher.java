@@ -18,9 +18,11 @@ public interface EventPublisher {
     StateEvent publish(Function<Long, StateEvent> function);
 
     /**
-     * 为保证广播事件与持久化一致性，在这里执行持久化读取
-     * @param runnable 读取持久化内容
-     * @return 下最后一个已发出事件的 seq
+     * 为保证广播事件与持久化一致性，在这里执行持久化读取：读取与边界 seq 在同一临界区，
+     * 读到的是某一个完整版本。
+     *
+     * @param function 入参为已经包含的最后一条事件的 seq（还没有事件时为 -1），返回值原样传出
+     * @return function 的返回值
      */
-    long read(Runnable runnable);
+    <T> T read(Function<Long, T> function);
 }
