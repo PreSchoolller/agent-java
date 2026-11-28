@@ -274,6 +274,7 @@ public class OpenAiChatCompletionProvider implements Provider {
                         Optional<String> arguments = function.arguments();
                         if (callId.isPresent()) {
                             putIntoBQ(new FunctionToolCallStartEvent(String.valueOf(index), callId.get(), name), blockingQueue);
+                            indexCallId.put(index, callId.get());
                         }
                         putIntoBQ(new FunctionToolCallDeltaEvent(String.valueOf(index), arguments.orElse("")), blockingQueue);
                     }
