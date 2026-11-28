@@ -6,11 +6,19 @@ import io.github.preschoolller.agentjava.core.enums.ReasoningEffort;
 import io.github.preschoolller.agentjava.core.enums.Role;
 import io.github.preschoolller.agentjava.core.enums.ToolState;
 import io.github.preschoolller.agentjava.core.records.MessageView;
+import io.github.preschoolller.agentjava.core.records.ModelView;
+import io.github.preschoolller.agentjava.core.records.ProfileView;
 import io.github.preschoolller.agentjava.core.records.ToolView;
 import io.github.preschoolller.agentjava.core.records.UsageView;
 import io.github.preschoolller.agentjava.core.repository.Conversation;
 import io.github.preschoolller.agentjava.core.repository.Message;
+import io.github.preschoolller.agentjava.core.repository.ModelMeta;
+import io.github.preschoolller.agentjava.core.repository.Profile;
 import io.github.preschoolller.agentjava.spi.enums.ReasoningEffortEnum;
+
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
 
 public class RecordConverter {
 
@@ -142,5 +150,65 @@ public class RecordConverter {
             case CHAT -> result = io.github.preschoolller.agentjava.spi.enums.AgentMode.CHAT;
         }
         return result;
+    }
+
+    public static ProfileView toProfileView(String profileName, Profile profile) {
+        if (profile == null) {
+            return null;
+        }
+        String name = profileName;
+        String apiType = profile.getApiType();
+        String backendUrl = profile.getBackendUrl();
+        String key = null;
+        String model = profile.getModel();
+        List<ModelView> models = profile.getModelMetas().stream().map(RecordConverter::toModelView).filter(Objects::nonNull).toList();
+        double temperature = profile.getTemperature();
+        int maxTokens = profile.getMaxTokens();
+        String systemPrompt = profile.getSystemPrompt();
+        return new ProfileView(name, apiType, backendUrl, key, model, models, temperature, maxTokens, systemPrompt);
+    }
+
+    public static ModelView toModelView(ModelMeta modelMeta) {
+        if (modelMeta == null) {
+            return null;
+        }
+        String name = modelMeta.getName();
+        String ctxWindow = modelMeta.getCtxWindow();
+        String maxOutput = modelMeta.getMaxOutput();
+        String reasoning = modelMeta.getReasoning();
+        boolean text = modelMeta.isText();
+        boolean image = modelMeta.isImage();
+        return new ModelView(name, ctxWindow, maxOutput, reasoning, text, image);
+    }
+
+    public static Profile toProfile(ProfileView view, Profile oldMayNull) {
+        if (view == null) {
+            return null;
+        }
+        Optional<Profile> option = Optional.ofNullable(oldMayNull);
+        Profile profile = new Profile();
+        profile.setApiType(Profile.API_TYPES.contains(view.apiType()) ? view.apiType() : option.map(Profile::getApiType).orElse(Profile.API_RESPONSE));
+        profile.setBackendUrl(view.backendUrl());
+        profile.setKey(view.key() != null ? view.key() : option.map(Profile::getKey).orElse(null));
+        profile.setModel(view.model());
+        profile.setModelMetas(view.models().stream().map(RecordConverter::toModelMeta).filter(Objects::nonNull).toList());
+        profile.setTemperature(view.temperature());
+        profile.setMaxTokens(view.maxTokens());
+        profile.setSystemPrompt(view.systemPrompt());
+        return profile;
+    }
+
+    public static ModelMeta toModelMeta(ModelView view) {
+        if (view == null) {
+            return null;
+        }
+        ModelMeta modelMeta = new ModelMeta();
+        modelMeta.setName(view.name());
+        modelMeta.setCtxWindow(view.ctxWindow());
+        modelMeta.setMaxOutput(view.maxOutput());
+        modelMeta.setReasoning(view.reasoning());
+        modelMeta.setText(view.text());
+        modelMeta.setImage(view.image());
+        return modelMeta;
     }
 }

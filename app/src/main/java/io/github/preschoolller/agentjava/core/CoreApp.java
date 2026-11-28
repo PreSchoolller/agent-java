@@ -33,7 +33,7 @@ public class CoreApp implements AgentApp {
         this.appEvents = appEventsImpl;
         HostRequestsImpl hostRequestsImpl = new HostRequestsImpl(appEventsImpl);
         this.hostRequests = hostRequestsImpl;
-        this.runtimeConfig = new RuntimeConfigImpl();
+        this.runtimeConfig = new RuntimeConfigImpl(conversationRepository, appEventsImpl);
         this.agentLoop = new AgentLoop(conversationRepository, appEventsImpl, hostRequestsImpl);
         this.appView = new AppViewImpl(conversationRepository, appEventsImpl, agentLoop);
         this.appCommands = new AppCommandsImpl(conversationRepository, appEventsImpl, agentLoop);
