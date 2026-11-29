@@ -10,6 +10,7 @@ import io.github.preschoolller.agentjava.core.interfaces.AgentApp;
 import io.github.preschoolller.agentjava.core.interfaces.EventListener;
 import io.github.preschoolller.agentjava.core.records.McpServerView;
 import io.github.preschoolller.agentjava.core.records.MessageView;
+import io.github.preschoolller.agentjava.core.records.ModelView;
 import io.github.preschoolller.agentjava.core.records.ProfileView;
 import io.github.preschoolller.agentjava.core.records.SessionSummary;
 import io.github.preschoolller.agentjava.core.records.SessionView;
@@ -18,9 +19,9 @@ import io.github.preschoolller.agentjava.core.records.ToolView;
 import io.github.preschoolller.agentjava.core.records.UsageView;
 import io.github.preschoolller.agentjava.core.repository.AppSettings;
 import io.github.preschoolller.agentjava.core.repository.McpServer;
+import io.github.preschoolller.agentjava.core.repository.ModelMeta;
 import io.github.preschoolller.agentjava.core.repository.Profile;
 import io.github.preschoolller.agentjava.frontend.adapter.Message;
-import io.github.preschoolller.agentjava.frontend.adapter.ViewAdapter;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -208,7 +209,7 @@ public final class TestApp implements AgentApp {
     @Override
     public CreateSessionResult createSession(String workspace) {
         // 会话在"发第一条消息"时才建（前端编排两次调用），这里只负责真的建一个
-        return new CreateSessionResult(newConversation(workspace).getId(), false);
+        return new CreateSessionResult(newConversation(workspace).getId());
     }
 
     @Override
@@ -347,7 +348,7 @@ public final class TestApp implements AgentApp {
     public List<ProfileView> profiles() {
         List<ProfileView> views = new ArrayList<>();
         for (String name : AppSettings.get().getProfileNames()) {
-            views.add(ViewAdapter.profileView(name, AppSettings.get().getProfile(name)));
+            views.add(profileView(name, AppSettings.get().getProfile(name)));
         }
         return List.copyOf(views);
     }
@@ -361,7 +362,7 @@ public final class TestApp implements AgentApp {
     public void applyProfiles(List<ProfileView> profiles) {
         LinkedHashMap<String, Profile> replacement = new LinkedHashMap<>();
         for (ProfileView view : profiles) {
-            replacement.put(view.name(), ViewAdapter.profile(view));
+            replacement.put(view.name(), profile(view));
         }
         AppSettings.get().applyProfiles(replacement);
     }
@@ -428,7 +429,7 @@ public final class TestApp implements AgentApp {
     public List<McpServerView> mcpServers() {
         List<McpServerView> views = new ArrayList<>();
         for (McpServer server : AppSettings.get().getMcpServers()) {
-            views.add(ViewAdapter.mcpServerView(server));
+            views.add(mcpServerView(server));
         }
         return List.copyOf(views);
     }
@@ -437,9 +438,66 @@ public final class TestApp implements AgentApp {
     public void setMcpServers(List<McpServerView> servers) {
         List<McpServer> list = new ArrayList<>();
         for (McpServerView view : servers) {
-            list.add(ViewAdapter.mcpServer(view));
+            list.add(mcpServer(view));
         }
         AppSettings.get().setMcpServers(list);
+    }
+
+    // ---------- 配置投影 ↔ AppSettings 实体：测试替身自带的最小内核转换 ----------
+
+    private static ProfileView profileView(String name, Profile profile) {
+        List<ModelView> models = new ArrayList<>();
+        for (ModelMeta meta : profile.getModelMetas()) {
+            models.add(new ModelView(meta.getName(), meta.getCtxWindow(), meta.getMaxOutput(),
+                    meta.getReasoning(), meta.isText(), meta.isImage()));
+        }
+        String key = profile.getKey();
+        return new ProfileView(name, profile.getApiType(), profile.getBackendUrl(),
+                key == null || key.isBlank() ? null : key, profile.getModel(), List.copyOf(models),
+                profile.getTemperature(), profile.getMaxTokens(), profile.getSystemPrompt());
+    }
+
+    private static Profile profile(ProfileView view) {
+        Profile profile = new Profile();
+        profile.setApiType(view.apiType());
+        profile.setBackendUrl(view.backendUrl());
+        profile.setKey(view.key()); // null = 沿用已落库的值（AppSettings.applyProfiles 的合并语义）
+        profile.setModel(view.model());
+        List<ModelMeta> metas = new ArrayList<>();
+        for (ModelView model : view.models()) {
+            ModelMeta meta = new ModelMeta(model.name());
+            meta.setCtxWindow(model.ctxWindow());
+            meta.setMaxOutput(model.maxOutput());
+            meta.setReasoning(model.reasoning());
+            meta.setText(model.text());
+            meta.setImage(model.image());
+            metas.add(meta);
+        }
+        profile.setModelMetas(metas);
+        profile.setTemperature(view.temperature());
+        profile.setMaxTokens(view.maxTokens());
+        profile.setSystemPrompt(view.systemPrompt());
+        return profile;
+    }
+
+    private static McpServerView mcpServerView(McpServer server) {
+        return new McpServerView(server.getName(), server.getTransport(), server.getProtocol(),
+                server.isEnabled(), server.getCommand(), server.getArgs(), server.getEnv(),
+                server.getUrl(), server.getHeaders());
+    }
+
+    private static McpServer mcpServer(McpServerView view) {
+        McpServer server = new McpServer();
+        server.setName(view.name());
+        server.setTransport(view.transport());
+        server.setProtocol(view.protocol());
+        server.setEnabled(view.enabled());
+        server.setCommand(view.command());
+        server.setArgs(view.args());
+        server.setEnv(view.env());
+        server.setUrl(view.url());
+        server.setHeaders(view.headers());
+        return server;
     }
 
     @Override

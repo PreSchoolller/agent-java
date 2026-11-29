@@ -59,7 +59,7 @@ public class AppCommandsImpl implements AppCommands {
             LOG.warn("Could not create session with id {}", finalWorkspace);
             return null;
         }
-        return new CreateSessionResult(published.sessionId(), false);
+        return new CreateSessionResult(published.sessionId());
     }
 
     private String checkNonNull(String workspace) {
