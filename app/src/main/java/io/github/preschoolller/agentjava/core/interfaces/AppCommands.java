@@ -5,7 +5,7 @@ import io.github.preschoolller.agentjava.core.enums.ReasoningEffort;
 
 public interface AppCommands {
     // 会话
-    CreateSessionResult createSession(String workspace); // null = 永不复用
+    CreateSessionResult createSession(String workspace); // 只新建；workspace 为 null = 默认工作区
 
     String ensureSession(String sessionId, String workspace);
 
@@ -31,6 +31,6 @@ public interface AppCommands {
 
     boolean setAgentMode(String sessionId, AgentMode mode);                 // null = 同上
 
-    record CreateSessionResult(String sessionId, boolean reused) {
+    record CreateSessionResult(String sessionId) {
     }
 }

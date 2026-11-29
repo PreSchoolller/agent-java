@@ -3,10 +3,9 @@ package io.github.preschoolller.agentjava.frontend.gui;
 import io.github.preschoolller.agentjava.core.interfaces.AgentApp;
 import io.github.preschoolller.agentjava.core.records.McpServerView;
 import io.github.preschoolller.agentjava.core.records.ProfileView;
-import io.github.preschoolller.agentjava.core.repository.McpServer;
-import io.github.preschoolller.agentjava.core.repository.ModelMeta;
-import io.github.preschoolller.agentjava.core.repository.Profile;
-import io.github.preschoolller.agentjava.frontend.adapter.ViewAdapter;
+import io.github.preschoolller.agentjava.frontend.adapter.McpServerDraft;
+import io.github.preschoolller.agentjava.frontend.adapter.ModelDraft;
+import io.github.preschoolller.agentjava.frontend.adapter.ProfileDraft;
 import io.github.preschoolller.agentjava.frontend.catalog.ContextCatalog;
 import io.github.preschoolller.agentjava.frontend.catalog.McpCatalog;
 import io.github.preschoolller.agentjava.frontend.catalog.ProviderCatalog;
@@ -101,7 +100,7 @@ import java.util.concurrent.CompletableFuture;
  * 命令/参数/环境变量或地址/请求头；卡头显示运行态，经 McpCatalog 读桥取——后端 MCP Client
  * 注册 StatusSource 后回报，未接入显示"未运行"兜底；落运行时配置，后端经
  * getMcpServers 建连，发现的工具以 mcp__<服务名>__<工具名> 进工具页勾选名单）。
- * 白色圆角卡片承载，与主界面同一套风格；系统提示词是每套方案自己的值（落 Profile），
+ * 白色圆角卡片承载，与主界面同一套风格；系统提示词是每套方案自己的值（随方案落库），
  * 随方案在模型服务页编辑。
  * 面板里的一切改动（含方案增删改名）都落在深拷贝的工作副本上：展开切换先 flush 表单值，
  * 点"保存"才整体提交，取消即丢弃。
@@ -115,7 +114,7 @@ public class SettingsDialog extends JDialog {
     /** 宿主界面偏好：主题/字号/窗口位置/日志 */
     private final AppPreferences prefs;
     /** 工作副本：面板里的新建/删除/改名/改参数都改它，取消直接丢弃 */
-    private final LinkedHashMap<String, Profile> working;
+    private final LinkedHashMap<String, ProfileDraft> working;
     /** 当前展开编辑的方案名（null=全部收起；保存时表单值 flush 回这个方案） */
     private String selectedName;
 
@@ -154,10 +153,10 @@ public class SettingsDialog extends JDialog {
     private final JComboBox<String> modelCombo = new JComboBox<>();
     private final JButton modelAddButton = Ui.button("添加");
     /** 模型目录工作副本：条目 UI 直接编辑这里的元数据，保存时整体写回方案（面板公共约定） */
-    private List<ModelMeta> modelCatalog = new ArrayList<>();
+    private List<ModelDraft> modelCatalog = new ArrayList<>();
     private JPanel catalogPanel;
     /** 每个条目的展开态（按元数据对象跟踪；目录重建不丢状态，换方案清空重来） */
-    private final Map<ModelMeta, Boolean> expandedStates = new IdentityHashMap<>();
+    private final Map<ModelDraft, Boolean> expandedStates = new IdentityHashMap<>();
     /** 工具页的勾选框（按注册表顺序建；保存时按 clientProperty 里的工具名收集勾选结果） */
     private final List<JCheckBox> toolCheckBoxes = new ArrayList<>();
     /** 对话框初始宽度（可用屏宽 3/8 夹 [720, 960]）；构造开头算定，setSize 与工具页列宽共用 */
@@ -172,10 +171,10 @@ public class SettingsDialog extends JDialog {
     /** 上下文页的单选钮（首枚固定"不启用"，其余按注册表；保存时按 clientProperty 里的处理器名收集） */
     private final List<JRadioButton> contextHandlerRadios = new ArrayList<>();
     /** MCP 页的工作副本：面板里的增删改都改它，保存才整体提交（方案页同一约定，取消即丢弃） */
-    private final List<McpServer> mcpWorking = new ArrayList<>();
+    private final List<McpServerDraft> mcpWorking = new ArrayList<>();
     /** 每张 MCP 卡的展开态与表单控件（按条目对象跟踪；增删/换传输方式后整体重建） */
-    private final Set<McpServer> mcpExpanded = Collections.newSetFromMap(new IdentityHashMap<>());
-    private final Map<McpServer, McpForm> mcpForms = new IdentityHashMap<>();
+    private final Set<McpServerDraft> mcpExpanded = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<McpServerDraft, McpForm> mcpForms = new IdentityHashMap<>();
     /** MCP 页的页容器（卡片列表；增删/展开切换/换传输方式后整体重建） */
     private JPanel mcpPagePanel;
     private final JButton mcpAddButton = Ui.button("添加服务");
@@ -237,7 +236,7 @@ public class SettingsDialog extends JDialog {
         working = new LinkedHashMap<>();
         if (app != null) {
             for (ProfileView view : app.profiles()) {
-                working.put(view.name(), ViewAdapter.profile(view));
+                working.put(view.name(), ProfileDraft.from(view));
             }
         }
         selectedName = null; // 打开面板全部收起，点开哪张卡再编辑哪个
@@ -245,7 +244,7 @@ public class SettingsDialog extends JDialog {
         // MCP 页工作副本：深拷贝一份，取消不脏真配置（方案页同一约定）
         if (app != null) {
             for (McpServerView view : app.mcpServers()) {
-                mcpWorking.add(ViewAdapter.mcpServer(view));
+                mcpWorking.add(McpServerDraft.from(view));
             }
         }
         mcpAddButton.setPreferredSize(new Dimension(76, 26));
@@ -429,7 +428,7 @@ public class SettingsDialog extends JDialog {
         chatRow = addRow(chatCard, chatRow, "正文字号", fontSizeSpinner);
         addRow(chatCard, chatRow, "关闭按钮", trayCheckBox);
         // 日志配置挪进了独立的「日志」页（控制台/文件两块参数）
-        // 系统提示词是每套配置方案自己的值（落 Profile），随方案在模型服务页编辑
+        // 系统提示词是每套配置方案自己的值（随方案落库），随方案在模型服务页编辑
         groups.add(chatCard);
 
         groups.add(Box.createVerticalStrut(10)); // 卡片间距：与日志页/工具页一致
@@ -585,7 +584,7 @@ public class SettingsDialog extends JDialog {
         JLabel nameLabel = new JLabel(name);
         nameLabel.setFont(new Font("微软雅黑", Font.BOLD, 13));
         nameLabel.setForeground(Ui.TEXT);
-        Profile profile = working.get(name);
+        ProfileDraft profile = working.get(name);
         JLabel summary = new JLabel(profile == null ? "" : profile.getApiType() + " · " + profile.getBackendUrl());
         summary.setFont(Ui.FONT_PLAIN);
         summary.setForeground(Ui.TEXT_SECONDARY);
@@ -1061,7 +1060,7 @@ public class SettingsDialog extends JDialog {
     /** 重建 MCP 卡片列表（增删/展开切换/换传输方式后调用；空名单给引导提示） */
     private void rebuildMcpPage() {
         mcpPagePanel.removeAll();
-        for (McpServer server : mcpWorking) {
+        for (McpServerDraft server : mcpWorking) {
             mcpPagePanel.add(buildMcpCard(server));
             mcpPagePanel.add(Box.createVerticalStrut(8));
         }
@@ -1080,7 +1079,7 @@ public class SettingsDialog extends JDialog {
     }
 
     /** 一张 MCP 卡：头部行（展开/收起 + 服务名 + 摘要 + 运行状态 + 删除）；展开态下部挂编辑表单 */
-    private JPanel buildMcpCard(McpServer server) {
+    private JPanel buildMcpCard(McpServerDraft server) {
         JPanel card = Ui.card(Ui.CARD_BG);
         card.setLayout(new GridBagLayout());
         boolean expanded = mcpExpanded.contains(server);
@@ -1152,15 +1151,15 @@ public class SettingsDialog extends JDialog {
     }
 
     /** 卡头摘要：停用标记 + 传输方式与地址/命令（长内容靠 tooltip 兜底） */
-    private String mcpSummary(McpServer server) {
-        String body = McpServer.TRANSPORT_STDIO.equals(server.getTransport())
+    private String mcpSummary(McpServerDraft server) {
+        String body = McpServerDraft.TRANSPORT_STDIO.equals(server.getTransport())
                 ? "stdio · " + (server.getCommand().isBlank() ? "（未填命令）" : server.getCommand())
                 : "http · " + (server.getUrl().isBlank() ? "（未填地址）" : server.getUrl());
         return (server.isEnabled() ? "" : "（停用）") + body;
     }
 
     /** 卡头运行状态：McpCatalog 快照按名字对上就显示（已连接·N 工具 / 错误摘要），对不上"未运行" */
-    private JLabel mcpStatusLabel(McpServer server) {
+    private JLabel mcpStatusLabel(McpServerDraft server) {
         String text = "未运行";
         for (McpCatalog.ServerRuntime runtime : McpCatalog.runtime()) {
             if (runtime.name().equals(server.getName())) {
@@ -1192,17 +1191,17 @@ public class SettingsDialog extends JDialog {
      * 名称/启用/传输方式，再按传输方式挂 stdio 或 http 的字段；换传输方式即重建整页
      * （字段集不同，重建是唯一可靠的行增删方式——GridBag 动态抽行麻烦且易踩布局暗分支）。
      */
-    private JPanel buildMcpForm(McpServer server) {
+    private JPanel buildMcpForm(McpServerDraft server) {
         JTextField nameField = new JTextField(server.getName());
         Ui.styleInput(nameField);
         JCheckBox enabledBox = new JCheckBox("启用（保存后后端对此 server 建连）");
         enabledBox.setSelected(server.isEnabled());
         Ui.styleCheckBox(enabledBox);
-        JComboBox<String> transportCombo = new JComboBox<>(McpServer.TRANSPORTS.toArray(new String[0]));
+        JComboBox<String> transportCombo = new JComboBox<>(McpServerDraft.TRANSPORTS.toArray(new String[0]));
         Ui.styleComboBox(transportCombo);
         transportCombo.setSelectedItem(server.getTransport());
         transportCombo.setPreferredSize(new Dimension(150, 30));
-        JComboBox<String> protocolCombo = new JComboBox<>(McpServer.PROTOCOLS.toArray(new String[0]));
+        JComboBox<String> protocolCombo = new JComboBox<>(McpServerDraft.PROTOCOLS.toArray(new String[0]));
         Ui.styleComboBox(protocolCombo);
         protocolCombo.setSelectedItem(server.getProtocol());
         protocolCombo.setPreferredSize(new Dimension(150, 30));
@@ -1232,7 +1231,7 @@ public class SettingsDialog extends JDialog {
         row = addHintedRow(form, row, "协议代", protocolCombo,
                 "legacy=旧协议必须 initialize 握手（现主流，IDEA 内置 server 是这类），默认不用改；"
                         + "modern=2026-07-28 新协议无握手。连不上且报「Server not initialized」类错误时换一档排查");
-        if (McpServer.TRANSPORT_STDIO.equals(transportCombo.getSelectedItem())) {
+        if (McpServerDraft.TRANSPORT_STDIO.equals(transportCombo.getSelectedItem())) {
             row = addHintedRow(form, row, "命令", commandField,
                     "可执行文件，如 npx 或 C:\\Program Files\\JetBrains\\IntelliJ IDEA\\bin\\idea64.exe");
             row = addHintedRow(form, row, "参数", argsField,
@@ -1260,7 +1259,7 @@ public class SettingsDialog extends JDialog {
     }
 
     /** 表单回读进工作副本条目（收起/换传输/保存前调用；条目不在表单注册表=未展开，跳过） */
-    private void flushMcpForm(McpServer server) {
+    private void flushMcpForm(McpServerDraft server) {
         McpForm form = mcpForms.get(server);
         if (form == null) {
             return;
@@ -1268,11 +1267,11 @@ public class SettingsDialog extends JDialog {
         server.setName(form.nameField().getText());
         server.setEnabled(form.enabledBox().isSelected());
         Object transport = form.transportCombo().getSelectedItem();
-        if (transport instanceof String s && McpServer.TRANSPORTS.contains(s)) {
+        if (transport instanceof String s && McpServerDraft.TRANSPORTS.contains(s)) {
             server.setTransport(s);
         }
         Object protocol = form.protocolCombo().getSelectedItem();
-        if (protocol instanceof String s && McpServer.PROTOCOLS.contains(s)) {
+        if (protocol instanceof String s && McpServerDraft.PROTOCOLS.contains(s)) {
             server.setProtocol(s);
         }
         server.setCommand(form.commandField().getText());
@@ -1284,7 +1283,7 @@ public class SettingsDialog extends JDialog {
 
     /** 全部展开卡的表单回读（加卡/保存前调用，保证工作副本是最新的） */
     private void flushAllMcpForms() {
-        for (McpServer server : mcpExpanded) {
+        for (McpServerDraft server : mcpExpanded) {
             flushMcpForm(server);
         }
     }
@@ -1292,7 +1291,7 @@ public class SettingsDialog extends JDialog {
     /** 新建一条 MCP 服务器（名字自动避让成唯一值），展开进入编辑 */
     private void addMcpServer() {
         flushAllMcpForms();
-        McpServer server = new McpServer();
+        McpServerDraft server = new McpServerDraft();
         server.setName(uniqueMcpName("新服务"));
         mcpWorking.add(server);
         mcpExpanded.add(server);
@@ -1300,7 +1299,7 @@ public class SettingsDialog extends JDialog {
     }
 
     /** 删除一条（工作副本层面，取消对话框即整体还原） */
-    private void deleteMcpServer(McpServer server) {
+    private void deleteMcpServer(McpServerDraft server) {
         mcpWorking.remove(server);
         mcpForms.remove(server);
         mcpExpanded.remove(server);
@@ -1314,7 +1313,7 @@ public class SettingsDialog extends JDialog {
         boolean exists = true;
         while (exists) {
             exists = false;
-            for (McpServer server : mcpWorking) {
+            for (McpServerDraft server : mcpWorking) {
                 if (server.getName().equals(candidate)) {
                     exists = true;
                     break;
@@ -1698,7 +1697,7 @@ public class SettingsDialog extends JDialog {
         }
         rowDeleteButtons.clear();
         catalogPanel.removeAll();
-        for (ModelMeta meta : modelCatalog) {
+        for (ModelDraft meta : modelCatalog) {
             catalogPanel.add(buildModelEntryPanel(meta));
         }
         JPanel addRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 2));
@@ -1710,7 +1709,7 @@ public class SettingsDialog extends JDialog {
     }
 
     /** 单条模型条目：收起=名字 + 展开/删除；展开=参数区（上下文/最大输出/推理等级/输入能力） */
-    private JPanel buildModelEntryPanel(ModelMeta meta) {
+    private JPanel buildModelEntryPanel(ModelDraft meta) {
         boolean expanded = Boolean.TRUE.equals(expandedStates.get(meta));
 
         // 名字编辑：失焦提交（空名/重名回滚），提交后默认模型下拉跟随刷新
@@ -1937,7 +1936,7 @@ public class SettingsDialog extends JDialog {
     /** 条目名重名检查（strip 比较；空串交给空名回滚分支） */
     private boolean modelNameExists(String name) {
         String target = name.strip();
-        for (ModelMeta meta : modelCatalog) {
+        for (ModelDraft meta : modelCatalog) {
             if (meta.getName() != null && meta.getName().strip().equals(target)) {
                 return true;
             }
@@ -1948,7 +1947,7 @@ public class SettingsDialog extends JDialog {
     /** 默认模型下拉重建（唯一写者）。preferred=期望选中名；不在目录里落到第一个 */
     private void refreshDefaultModelCombo(String preferred) {
         modelCombo.removeAllItems();
-        for (ModelMeta meta : modelCatalog) {
+        for (ModelDraft meta : modelCatalog) {
             String name = meta.getName();
             if (name != null && !name.isBlank()) {
                 modelCombo.addItem(name);
@@ -1974,14 +1973,14 @@ public class SettingsDialog extends JDialog {
         if (name == null) {
             return;
         }
-        ModelMeta meta = new ModelMeta(name);
+        ModelDraft meta = new ModelDraft(name);
         modelCatalog.add(meta);
         expandedStates.put(meta, true); // 新条目直接展开参数区（看得见"加上了"，选中项不变）
         refreshDefaultModelCombo((String) modelCombo.getSelectedItem());
         rebuildCatalogPanel();
     }
 
-    private void deleteModelEntry(ModelMeta meta) {
+    private void deleteModelEntry(ModelDraft meta) {
         if (modelCatalog.size() <= 1) {
             return; // 行删除钮置灰是常态，这里是双保险
         }
@@ -2007,14 +2006,14 @@ public class SettingsDialog extends JDialog {
 
     /** 把选中方案的参数刷进各输入控件 */
     private void loadSelectedProfile() {
-        Profile profile = working.get(selectedName);
+        ProfileDraft profile = working.get(selectedName);
         if (profile == null) {
             return;
         }
         backendUrlField.setText(profile.getBackendUrl());
         keyField.setText(profile.getKey());
         apiTypeCombo.setSelectedItem(profile.getApiType());
-        modelCatalog = profile.getModelMetas(); // 工作副本：条目直接编辑元数据，保存时整体写回
+        modelCatalog = profile.getModels(); // 工作副本：条目直接编辑元数据，保存时整体写回
         expandedStates.clear(); // 换方案目录从收起态开始
         rebuildCatalogPanel();  // 目录重建（行删除钮可用态只在这里算）
         refreshDefaultModelCombo(profile.getModel());
@@ -2025,10 +2024,10 @@ public class SettingsDialog extends JDialog {
 
     /**
      * 表单值 flush 回当前展开的方案（工作副本）：展开切换前、新建复制前、保存前都调——
-     * 共享表单一套控件，切走时把用户改动先落进对应 Profile，否则换方案的 setText 会洗掉它们。
+     * 共享表单一套控件，切走时把用户改动先落进对应方案的编辑副本，否则换方案的 setText 会洗掉它们。
      */
     private void flushFormIntoSelected() {
-        Profile profile = working.get(selectedName);
+        ProfileDraft profile = working.get(selectedName);
         if (profile == null) {
             return; // 全部收起时无处可落（表单值保持原样，展开回来还在）
         }
@@ -2036,14 +2035,14 @@ public class SettingsDialog extends JDialog {
         profile.setKey(keyField.getText().strip());
         profile.setApiType((String) apiTypeCombo.getSelectedItem());
         // 模型目录从条目工作副本收集（名字空白行忽略——重命名中间态兜底）；默认项不在目录里
-        // 落到第一个（Profile 统一兜底），上下文/最大输出/推理等级/输入能力随元数据一起落盘
-        List<ModelMeta> metas = new ArrayList<>();
-        for (ModelMeta meta : modelCatalog) {
+        // 落到第一个（core 统一兜底），上下文/最大输出/推理等级/输入能力随元数据一起落盘
+        List<ModelDraft> metas = new ArrayList<>();
+        for (ModelDraft meta : modelCatalog) {
             if (meta.getName() != null && !meta.getName().isBlank()) {
                 metas.add(meta.copy());
             }
         }
-        profile.setModelMetas(metas);
+        profile.setModels(metas);
         String selected = (String) modelCombo.getSelectedItem();
         profile.setModel(selected != null && !selected.isBlank() && profile.containsModel(selected.strip())
                 ? selected.strip() : profile.getModel());
@@ -2095,8 +2094,8 @@ public class SettingsDialog extends JDialog {
         if (name == null) {
             return;
         }
-        LinkedHashMap<String, Profile> reordered = new LinkedHashMap<>();
-        for (Map.Entry<String, Profile> entry : working.entrySet()) {
+        LinkedHashMap<String, ProfileDraft> reordered = new LinkedHashMap<>();
+        for (Map.Entry<String, ProfileDraft> entry : working.entrySet()) {
             reordered.put(entry.getKey().equals(cardName) ? name : entry.getKey(), entry.getValue());
         }
         working.clear();
@@ -2139,7 +2138,7 @@ public class SettingsDialog extends JDialog {
         // MCP 页：展开卡的表单值先落回工作副本，再校验名单（坏名单整次保存拦下，别静默洗配置）
         flushAllMcpForms();
         List<String> mcpNames = new ArrayList<>();
-        for (McpServer server : mcpWorking) {
+        for (McpServerDraft server : mcpWorking) {
             if (server.getName().isBlank()) {
                 Ui.messageDialog(this, "保存受阻", "MCP 服务器有未命名的条目——每个服务都得有个名字"
                         + "（工具注册前缀 mcp__<服务名>__<工具名> 会用到它）。未保存任何改动。");
@@ -2220,13 +2219,13 @@ public class SettingsDialog extends JDialog {
         // 方案与 MCP 名单整体提交（校验已过）：实现方落盘并通知监听者，后端据此重建连接
         if (app != null) {
             List<ProfileView> submitted = new ArrayList<>();
-            for (Map.Entry<String, Profile> entry : working.entrySet()) {
-                submitted.add(ViewAdapter.profileView(entry.getKey(), entry.getValue()));
+            for (Map.Entry<String, ProfileDraft> entry : working.entrySet()) {
+                submitted.add(entry.getValue().toView(entry.getKey()));
             }
             app.applyProfiles(submitted);
             List<McpServerView> servers = new ArrayList<>();
-            for (McpServer server : mcpWorking) {
-                servers.add(ViewAdapter.mcpServerView(server));
+            for (McpServerDraft server : mcpWorking) {
+                servers.add(server.toView());
             }
             app.setMcpServers(servers);
         }

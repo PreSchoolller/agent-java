@@ -434,7 +434,8 @@ class WindowGuiTest {
     @Order(9)
     void s09_toolCard() throws Exception {
         // —— agent 工具调用卡（契约：addToolCall(名, 参数摘要) → appendArgs(增量) 流式显示 → finish(结果, 是否成功, 完整参数)） ——
-        // 截图 16：一张运行中只显示了一半参数 + 一张完成；跑完断言落库与落盘往返
+        // 截图 16：一张运行中只显示了一半参数 + 一张完成；断言折叠/展开两种形态
+        // （落库由 core 负责，前端不再碰仓库，这里不做持久化断言）
         TestApp.Session[] toolConvHolder = new TestApp.Session[1];
         edt(() -> toolConvHolder[0] = store.newConversation());
         Thread.sleep(1000); // fireChanged 已把主区切到新会话
@@ -448,24 +449,26 @@ class WindowGuiTest {
         edt(() -> toolHolder[0].appendArgs("java\"}"));
         Thread.sleep(200);
         // finish 传空参数：终态参数应回退到流式累积的完整 JSON（argsByCallId 兜底路径）
-        edt(() -> toolHolder[0].finish("public class Demo {\n    private Buffer buffer;\n}", true, ""));
+        // 结果文本要独有：样例 Markdown 里也有 "public class Demo" 的代码块，按前缀扫全树会撞上
+        // 那块的 JTextArea（这条撞车曾把"默认折叠"误判成失败，见踩坑式教训：断言别用公共前缀）
+        edt(() -> toolHolder[0].finish("public final class DemoBuffer {\n    private Buffer buffer;\n}", true, ""));
         edt(() -> {
             Window.ToolCallHandle handle = WINDOW.addToolCall(WINDOW.getActiveSessionId(), "read_file", "{\"path\": \"missing.txt\"}",
                     "call_2217929885810012");
             handle.finish("错误: 文件不存在", false, "{\"path\": \"missing.txt\"}");
         });
         Thread.sleep(400);
-        assertTrue(uiHasTextAreaStartingWith("public class Demo"), "成功工具卡显示结果");
-        // 工具卡折叠（P1-4）：默认收成一行，点头部展开出结果与复制入口，再点收回
-        assertFalse(uiHasTextAreaStartingWith("public class Demo"), "工具卡默认折叠");
+        // 工具卡折叠（P1-4）：默认收成一行——结果区与复制入口都不该被建出来（不是"建了再藏"）
+        assertFalse(uiHasTextAreaStartingWith("public final class DemoBuffer"), "工具卡默认折叠：不建结果区");
+        assertFalse(uiHasText("复制结果"), "工具卡默认折叠：不挂复制入口");
         edt(() -> uiClickNamed("tool-header"));
         Thread.sleep(300);
-        assertTrue(uiHasTextAreaStartingWith("public class Demo"), "点头部展开结果");
+        assertTrue(uiHasTextAreaStartingWith("public final class DemoBuffer"), "点头部展开结果");
         assertTrue(uiHasText("复制结果") && uiHasText("复制参数"), "展开后有复制入口");
         captureGated("window-16b-tool-expanded.png", "工具卡展开态：结果文本区可见，尾部有「复制结果/复制参数」两个入口（下一个会收回）。");
         edt(() -> uiClickNamed("tool-header"));
         Thread.sleep(300);
-        assertFalse(uiHasTextAreaStartingWith("public class Demo"), "再点头部收回");
+        assertFalse(uiHasTextAreaStartingWith("public final class DemoBuffer"), "再点头部收回");
     }
 
     @Test
@@ -806,19 +809,17 @@ class WindowGuiTest {
     @Order(18)
     void s18_groupHeaderPlusAndCollapse() throws Exception {
         String wsName = Path.of(wsPath).getFileName().toString();
-        // 组头加号：跳过弹窗直接新建；空会话复用语义生效（当前空对话改绑，不堆空会话）
+        // 组头加号：跳过弹窗直接建会话。契约明确"只新建、不复用当前空会话"（2026-11-29 定，
+        // 见应用抽象层设计 3.7），所以每点一次 +1 条，工作区跟着组走。
         int sizeBeforePlus = store.getConversations().size();
         edt(() -> WINDOW.getSidebar().newConversationInGroup(null)); // 默认组加号：null 绑定
         Thread.sleep(400);
-        // 已知红（不是本用例的回归）：空会话"改绑复用"需要 core 给 createSession 传"当前空会话 id"，
-        // 现在契约只有 createSession(workspace)，前端没有复用入口、reused 恒 false，只能新建。
-        // 等接口补参后前端把当前空会话传进去，这里自然转绿——见 foragent/组件计划.md·待做。
-        assertTrue(store.getConversations().size() == sizeBeforePlus
-                && store.getActive().getWorkspace() == null, "默认组加号：空会话改绑默认不新建");
+        assertTrue(store.getConversations().size() == sizeBeforePlus + 1
+                && store.getActive().getWorkspace() == null, "默认组加号：新建默认工作区会话");
         edt(() -> WINDOW.getSidebar().newConversationInGroup(wsPath)); // 绑定组加号
         Thread.sleep(400);
-        assertTrue(store.getConversations().size() == sizeBeforePlus
-                && wsPath.equals(store.getActive().getWorkspace()), "绑定组加号：空会话改绑组工作区");
+        assertTrue(store.getConversations().size() == sizeBeforePlus + 2
+                && wsPath.equals(store.getActive().getWorkspace()), "绑定组加号：新建会话绑定组工作区");
         assertTrue(sidebarGroupRows().stream().anyMatch(g -> wsName.equals(g[0]) && wsPath.equals(g[1])),
                 "加号新建后绑定分组仍在");
         // —— 组头折叠/展开：点组头收起只留头行（搜索激活时忽略收起态，这里的 query 为空） ——
