@@ -770,6 +770,9 @@ class WindowGuiTest {
         // —— 截图 20：新建对话的工作区弹窗（计划外）。模态弹窗：开窗的点击用 invokeLater 派发
         // （不等待——edt 会卡在 doClick 里等弹窗关闭），EDT 进模态泵后仍派发后续任务；
         // 关窗的点击走 edt，弹窗关闭后 doClick 才返回 ——
+        // 发送通道：真实运行时 SwingApp 接到 app.submit；这里落到内存会话上，
+        // 用来验证"新建只切空白页、首次提交才建会话"
+        edt(() -> WINDOW.onInputSubmitted((id, text) -> store.appendMessage(id, Message.ROLE_USER, text)));
         int conversationsBefore = store.getConversations().size();
         Files.createDirectories(AppSettings.defaultWorkspace()); // 默认目录先在着，确定时不触发"是否创建"确认
         SwingUtilities.invokeLater(() -> uiClickAnyWindow("＋ 新对话"));
@@ -786,10 +789,14 @@ class WindowGuiTest {
         Thread.sleep(800);
         edt(() -> uiClickAnyWindow("开始对话"));
         Thread.sleep(600);
-        assertEquals(conversationsBefore + 1, store.getConversations().size(), "确定后新建会话");
+        assertEquals(conversationsBefore, store.getConversations().size(), "只选工作区不建会话");
+        edt(() -> WINDOW.getInputTextArea().setText("默认工作区里的第一句"));
+        edt(() -> WINDOW.getInputTextArea().dispatchEvent(pressedEnter(0)));
+        Thread.sleep(600);
+        assertEquals(conversationsBefore + 1, store.getConversations().size(), "首次提交才建会话");
         assertNull(store.getActive().getWorkspace(), "默认工作区不落到会话");
         assertTrue(sidebarGroupRows().stream().anyMatch(g -> "默认工作区".equals(g[0]) && g[1] == null),
-                "新建默认会话后默认分组仍在");
+                "提交后默认分组仍在");
 
         // —— 侧栏分组跟会话 + 组头加号（原"工作区显示条跟会话"+"复制路径"随条移除） ——
         Files.createDirectories(Path.of(wsPath)); // 目录先在着，确定时不触发"是否创建"确认弹窗
@@ -798,30 +805,44 @@ class WindowGuiTest {
         edt(() -> uiTypeWorkspacePath(wsPath));
         edt(() -> uiClickAnyWindow("开始对话"));
         Thread.sleep(600);
-        assertEquals(wsPath, store.getActive().getWorkspace(), "弹窗选定的工作区落到会话");
+        assertEquals(conversationsBefore + 1, store.getConversations().size(), "选工作区仍不建会话");
         String wsName = Path.of(wsPath).getFileName().toString();
+        assertTrue(uiHasLabelContaining(wsName), "空白页标出待绑定的工作区（提交前唯一可见处）");
+        edt(() -> WINDOW.getInputTextArea().setText("在 ws-project 里说第一句"));
+        edt(() -> WINDOW.getInputTextArea().dispatchEvent(pressedEnter(0)));
+        Thread.sleep(600);
+        assertEquals(conversationsBefore + 2, store.getConversations().size(), "首次提交才建会话");
+        assertEquals(wsPath, store.getActive().getWorkspace(), "弹窗选定的工作区落到新会话");
         assertTrue(sidebarGroupRows().stream().anyMatch(g -> wsName.equals(g[0]) && wsPath.equals(g[1])),
                 "绑定的工作区在侧栏有自己的分组");
-        humanGate("弹窗选定的工作区已落会话：主区会话绑定到 ws-project 目录，侧栏出现 ws-project 分组、组下挂着新会话。");
+        humanGate("弹窗选定的工作区在首次提交后落到会话：侧栏出现 ws-project 分组、组下挂着这条新会话。");
     }
 
     @Test
     @Order(18)
     void s18_groupHeaderPlusAndCollapse() throws Exception {
         String wsName = Path.of(wsPath).getFileName().toString();
-        // 组头加号：跳过弹窗直接建会话。契约明确"只新建、不复用当前空会话"（2026-11-29 定，
-        // 见应用抽象层设计 3.7），所以每点一次 +1 条，工作区跟着组走。
+        // 组头加号：只切到"空白页"（纯前端状态），不建会话——连点、换组都还是同一条没提交的草稿，
+        // 只有真正敲回车才 createSession（否则点一次 + 就多一条空会话）
         int sizeBeforePlus = store.getConversations().size();
         edt(() -> WINDOW.getSidebar().newConversationInGroup(null)); // 默认组加号：null 绑定
-        Thread.sleep(400);
-        assertTrue(store.getConversations().size() == sizeBeforePlus + 1
-                && store.getActive().getWorkspace() == null, "默认组加号：新建默认工作区会话");
-        edt(() -> WINDOW.getSidebar().newConversationInGroup(wsPath)); // 绑定组加号
-        Thread.sleep(400);
-        assertTrue(store.getConversations().size() == sizeBeforePlus + 2
-                && wsPath.equals(store.getActive().getWorkspace()), "绑定组加号：新建会话绑定组工作区");
+        Thread.sleep(300);
+        assertEquals(sizeBeforePlus, store.getConversations().size(), "组头加号不建会话");
+        edt(() -> WINDOW.getSidebar().newConversationInGroup(null)); // 同一组再点一次
+        Thread.sleep(300);
+        assertEquals(sizeBeforePlus, store.getConversations().size(), "连点同一组加号仍不建会话");
+        assertNull(WINDOW.getActiveSessionId(), "空白页没有会话 id（还没提交）");
+        edt(() -> WINDOW.getSidebar().newConversationInGroup(wsPath)); // 换到绑定组
+        Thread.sleep(300);
+        assertEquals(sizeBeforePlus, store.getConversations().size(), "换组加号也不建会话");
+        assertTrue(uiHasLabelContaining(wsName), "空白页改绑到组工作区");
+        edt(() -> WINDOW.getInputTextArea().setText("在绑定组里说第一句"));
+        edt(() -> WINDOW.getInputTextArea().dispatchEvent(pressedEnter(0)));
+        Thread.sleep(600);
+        assertEquals(sizeBeforePlus + 1, store.getConversations().size(), "首次提交建一条会话");
+        assertEquals(wsPath, store.getActive().getWorkspace(), "新会话绑定组工作区");
         assertTrue(sidebarGroupRows().stream().anyMatch(g -> wsName.equals(g[0]) && wsPath.equals(g[1])),
-                "加号新建后绑定分组仍在");
+                "提交后绑定分组在");
         // —— 组头折叠/展开：点组头收起只留头行（搜索激活时忽略收起态，这里的 query 为空） ——
         long defaultGroupConvs = store.getConversations().stream()
                 .filter(c -> c.getWorkspace() == null || c.getWorkspace().isBlank()).count();
