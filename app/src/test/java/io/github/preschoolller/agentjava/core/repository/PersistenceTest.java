@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 持久化往返单元测试（原 foragent/tools/Shot.java 的 PERSIST 段平移，逐条保留原断言文案）。
+ * 持久化往返单元测试
  * 纯模型操作不涉及 UI；临时目录整个类共享，各用例靠重新从磁盘读仓库承接上一步的落盘状态。
  */
 @TestMethodOrder(OrderAnnotation.class)
@@ -49,15 +49,16 @@ class PersistenceTest {
         first.appendMessage(convId, Conversation.ROLE_USER, "带\"引号\"、\n换行、\t制表和中文✓的消息");
         first.appendMessage(convId, Conversation.ROLE_AI, "回复");
         first.appendMessage(convId, Conversation.ROLE_AI, "将被删掉的旧回答");
-        assertEquals("将被删掉的旧回答", first.removeLastMessage(convId).text(), "删尾返回值");
+        first.requestFlush();
+        assertEquals("将被删掉的旧回答", first.removeLastAiMessage(convId).text(), "删尾返回值");
         assertEquals(2, first.getConversations().get(0).getMessages().size(), "删尾后消息数");
         first.rename(convId, "往返测试标题");
+        first.requestFlush();
         Conversation reloaded = new ConversationRepository(historyFile()).getConversations().get(0);
         assertEquals(2, reloaded.getMessages().size(), "消息数");
         assertTrue(reloaded.getMessages().get(0).text().contains("\n"), "换行保留");
         assertEquals("回复", reloaded.getMessages().get(1).text(), "删尾后落盘内容");
         assertEquals("往返测试标题", reloaded.getTitle(), "标题");
-        // 主文件只存元数据：messages 字段已移除，消息全部由 sessions/<会话id> 单文件承载
         Object mainRoot = JsonKit.parse(Files.readString(historyFile()));
         for (Object item : (List<?>) ((Map<?, ?>) mainRoot).get("conversations")) {
             assertFalse(((Map<?, ?>) item).containsKey("messages"), "主文件不含messages字段");
@@ -76,6 +77,7 @@ class PersistenceTest {
         Conversation original = byId(second, assertConvId());
         Message forkPoint = original.getMessages().get(1);
         Conversation forked = second.fork(original.getId(), forkPoint.messageId());
+        second.requestFlush();
         assertNotNull(forked, "分叉返回新会话");
         assertEquals(forked.getId(), second.getConversations().get(0).getId(), "分叉会话排到列表首位");
         assertEquals(2, forked.getMessages().size(), "分叉会话消息数");
@@ -83,6 +85,7 @@ class PersistenceTest {
         assertEquals("回复", forked.getMessages().get(1).text(), "分叉含分叉点AI回复");
         assertEquals("往返测试标题（分叉）", forked.getTitle(), "分叉标题带来源");
         assertTrue(second.fork(forked.getId(), forked.getMessages().get(0).messageId()) == null, "用户消息不可分叉");
+        second.requestFlush();
         assertEquals(2, second.getConversations().get(1).getMessages().size(), "原会话不动");
         ConversationRepository third = new ConversationRepository(historyFile());
         assertEquals(2, third.getConversations().size(), "分叉落盘会话数");
@@ -95,25 +98,23 @@ class PersistenceTest {
         // 置顶落盘（v1 文件格式）：置顶→重读→取消置顶→重读（分叉后列表首位是新会话，按 id 找原会话）
         ConversationRepository pinnedStore = new ConversationRepository(historyFile());
         pinnedStore.setPinned(assertConvId(), true);
+        pinnedStore.requestFlush();
         assertTrue(pinnedOf(new ConversationRepository(historyFile()), assertConvId()), "置顶落盘");
-        new ConversationRepository(historyFile()).setPinned(assertConvId(), false);
+        try (ConversationRepository conversationRepository = new ConversationRepository(historyFile())) {
+            conversationRepository.setPinned(assertConvId(), false);
+        }
         assertFalse(pinnedOf(new ConversationRepository(historyFile()), assertConvId()), "取消置顶落盘");
     }
 
     @Test
     @Order(4)
-    void t04_emptyConversationCleanupAndCrashRecovery() throws Exception {
-        // 删空会话（重新生成走 removeLastMessage 删到最后一条）：主文件不再落盘，残留单文件清掉
-        ConversationRepository fifth = new ConversationRepository(historyFile());
-        String fifthId = fifth.getConversations().get(0).getId();
-        while (fifth.removeLastMessage(fifthId) != null) {
-        }
-        assertTrue(Files.notExists(dir.resolve("sessions").resolve(fifthId)), "删空会话清残留单文件");
+    void t04_crashRecovery() throws Exception {
         // 崩溃恢复（P0-5）：落盘的 running 工具消息（程序中途崩了/被杀的残留），重载后翻成"已中断"
         Files.createDirectories(dir.resolve("crash"));
-        ConversationRepository crashFirst = new ConversationRepository(dir.resolve("crash/history.json"));
-        String crashId = crashFirst.newConversation().getId();
-        crashFirst.appendToolCall(crashId, "read_file", "{}", "call_crash");
+        try (ConversationRepository crashFirst = new ConversationRepository(dir.resolve("crash/history.json"))) {
+            String crashId = crashFirst.newConversation().getId();
+            crashFirst.appendToolCall(crashId, "read_file", "{}", "call_crash");
+        }
         Message crashTool = new ConversationRepository(dir.resolve("crash/history.json"))
                 .getConversations().get(0).getMessages().get(0);
         assertTrue(crashTool.isToolCall() && Message.ToolStatus.INTERRUPTED.equals(crashTool.toolStatus()),
@@ -125,21 +126,25 @@ class PersistenceTest {
     void t05_workspaceLifecycle() {
         // 工作区（计划外）：会话绑定目录落盘往返；分叉沿用；默认（null）不写键
         String wsPath = dir.resolve("ws-project").toString();
-        ConversationRepository wsStore = new ConversationRepository(historyFile());
-        Conversation wsConv = wsStore.newConversation(wsPath);
-        String wsId = wsConv.getId();
-        wsStore.appendMessage(wsId, Conversation.ROLE_USER, "工作区测试");
-        wsStore.appendMessage(wsId, Conversation.ROLE_AI, "好");
-        Conversation wsForked = wsStore.fork(wsId, wsConv.getMessages().get(1).messageId());
+        Conversation wsForked;
+        try (ConversationRepository wsStore = new ConversationRepository(historyFile())) {
+            Conversation wsConv = wsStore.newConversation(wsPath);
+            String wsId = wsConv.getId();
+            wsStore.appendMessage(wsId, Conversation.ROLE_USER, "工作区测试");
+            wsStore.appendMessage(wsId, Conversation.ROLE_AI, "好");
+            wsForked = wsStore.fork(wsId, wsConv.getMessages().get(1).messageId());
+        }
         assertTrue(wsPath.equals(wsForked.getWorkspace()), "分叉沿用工作区");
-        ConversationRepository wsReread = new ConversationRepository(historyFile());
-        assertTrue(wsReread.getConversations().stream()
-                .anyMatch(conversation -> wsPath.equals(conversation.getWorkspace())), "工作区落盘往返");
-        ConversationRepository wsDefaultStore = new ConversationRepository(
-                dir.resolve("ws-default").resolve("history.json"));
-        Conversation defaultConv = wsDefaultStore.newConversation();
-        assertNull(defaultConv.getWorkspace(), "默认工作区为 null");
-        wsDefaultStore.appendMessage(defaultConv.getId(), Conversation.ROLE_USER, "x");
+        try (ConversationRepository wsReread = new ConversationRepository(historyFile())) {
+            assertTrue(wsReread.getConversations().stream()
+                    .anyMatch(conversation -> wsPath.equals(conversation.getWorkspace())), "工作区落盘往返");
+        }
+        try (ConversationRepository wsDefaultStore = new ConversationRepository(
+                dir.resolve("ws-default").resolve("history.json"))) {
+            Conversation defaultConv = wsDefaultStore.newConversation();
+            assertNull(defaultConv.getWorkspace(), "默认工作区为 null");
+            wsDefaultStore.appendMessage(defaultConv.getId(), Conversation.ROLE_USER, "x");
+        }
         assertNull(new ConversationRepository(dir.resolve("ws-default/history.json"))
                 .getConversations().get(0).getWorkspace(), "默认工作区不落盘");
     }
@@ -149,10 +154,12 @@ class PersistenceTest {
     void t06_usageRoundTrip() {
         // 最近一轮用量落盘往返（胶囊恢复 + 以后上下文管理的数据源）：setUsage 即写盘，
         // 不搭消息保存的车——链末轮用量到得比消息落盘晚；没跑过轮的会话不写键
-        ConversationRepository usageStore = new ConversationRepository(historyFile());
-        String usageId = usageStore.newConversation().getId();
-        usageStore.appendMessage(usageId, Conversation.ROLE_USER, "x"); // 先有消息（空会话从不进主文件）
-        byId(usageStore, usageId).setUsage(new Conversation.Usage(120, 34, 2.05));
+        String usageId;
+        try (ConversationRepository usageStore = new ConversationRepository(historyFile())) {
+            usageId = usageStore.newConversation().getId();
+            usageStore.appendMessage(usageId, Conversation.ROLE_USER, "x"); // 先有消息（空会话从不进主文件）
+            usageStore.setUsage(usageId, new Conversation.Usage(120, 34, 2.05));
+        }
         Conversation.Usage reloaded = byId(new ConversationRepository(historyFile()), usageId).getUsage();
         assertNotNull(reloaded, "用量落盘往返");
         assertEquals(120, reloaded.inputTokens(), "输入 token 往返");
@@ -168,20 +175,22 @@ class PersistenceTest {
         // 上下文压缩水位线标记：落盘往返（role 字符串序列化，与普通消息同机制）+ 追加位置——
         // 压缩轮 appendUiMessages 的落库顺序是 标记→续轮 user→AI 占位卡（摘要稍后填进占位卡，
         // 必须落在标记之后，下轮请求构建按标记裁剪时摘要才在窗口里；标记前的历史不再发给模型）
-        ConversationRepository markerStore = new ConversationRepository(historyFile());
-        String markerId = markerStore.newConversation().getId();
-        markerStore.appendMessage(markerId, Conversation.ROLE_USER, "被压缩的旧历史");
-        markerStore.appendContextMarker(markerId);
-        markerStore.appendMessage(markerId, Conversation.ROLE_USER, "续轮指令（压缩后合成）");
-        markerStore.appendMessage(markerId, Conversation.ROLE_AI, "压缩摘要（本轮回复占位卡）");
-        markerStore.appendMessage(markerId, Conversation.ROLE_USER, "标记后的新问题");
+        String markerId;
+        try (ConversationRepository markerStore = new ConversationRepository(historyFile())) {
+            markerId = markerStore.newConversation().getId();
+            markerStore.appendMessage(markerId, Conversation.ROLE_USER, "被压缩的旧历史");
+            markerStore.appendContextMarker(markerId);
+            markerStore.appendMessage(markerId, Conversation.ROLE_USER, "续轮指令（压缩后合成）");
+            markerStore.appendMessage(markerId, Conversation.ROLE_AI, "压缩摘要（本轮回复占位卡）");
+            markerStore.appendMessage(markerId, Conversation.ROLE_USER, "标记后的新问题");
+        }
         Conversation reloaded = byId(new ConversationRepository(historyFile()), markerId);
         List<Message> messages = reloaded.getMessages();
         assertEquals(5, messages.size(), "标记消息与普通消息一起落盘");
         Message marker = messages.get(1);
         assertTrue(marker.isContextMarker(), "标记紧跟被压缩历史（role 往返）");
         assertEquals(Conversation.ROLE_CONTEXT_MANAGER, marker.role(), "标记 role 值");
-        assertTrue(messages.get(0).isContextMarker() == false && messages.get(4).isContextMarker() == false
+        assertTrue(!messages.get(0).isContextMarker() && !messages.get(4).isContextMarker()
                 && Conversation.ROLE_USER.equals(messages.get(2).role())
                 && Conversation.ROLE_AI.equals(messages.get(3).role()), "标记后依次是续轮 user 与 AI 占位卡，摘要落在标记后");
         Object sessionRoot = JsonKit.parse(Files.readString(dir.resolve("sessions").resolve(markerId)));

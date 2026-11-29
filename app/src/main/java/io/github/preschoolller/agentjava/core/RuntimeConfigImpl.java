@@ -141,22 +141,22 @@ public class RuntimeConfigImpl implements RuntimeConfig {
 
     @Override
     public ReasoningEffort defaultEffort() {
-        return appSettings.getDefaultReasoningEffort();
+        return RecordConverter.toReasoningEffort(appSettings.getDefaultReasoningEffort());
     }
 
     @Override
     public void setDefaultEffort(ReasoningEffort effort) {
-        publishConfig("defaultEffort", () -> appSettings.setDefaultReasoningEffort(effort));
+        publishConfig("defaultEffort", () -> appSettings.setDefaultReasoningEffort(RecordConverter.toRepoReasoningEffort(effort)));
     }
 
     @Override
     public AgentMode defaultMode() {
-        return appSettings.getDefaultAgentMode();
+        return RecordConverter.toAgentMode(appSettings.getDefaultAgentMode());
     }
 
     @Override
     public void setDefaultMode(AgentMode mode) {
-        publishConfig("defaultMode", () -> appSettings.setDefaultAgentMode(mode));
+        publishConfig("defaultMode", () -> appSettings.setDefaultAgentMode(RecordConverter.toRepoAgentMode(mode)));
     }
 
     @Override

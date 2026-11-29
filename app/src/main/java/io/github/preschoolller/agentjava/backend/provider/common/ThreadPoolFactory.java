@@ -53,7 +53,7 @@ public class ThreadPoolFactory {
     private static final ThreadPoolExecutor responseExecutor = new ThreadPoolExecutor(
             CORE_POOL_SIZE, 100, 1000, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(100, true), responseThreadFactory,
-            new ThreadPoolExecutor.CallerRunsPolicy());
+            new ThreadPoolExecutor.AbortPolicy());
 
     public static ThreadPoolExecutor getResponseExecutor() {
         return responseExecutor;

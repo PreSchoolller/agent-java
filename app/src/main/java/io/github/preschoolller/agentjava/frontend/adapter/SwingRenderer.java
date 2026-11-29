@@ -8,8 +8,10 @@ import io.github.preschoolller.agentjava.core.events.HostRequestOpened;
 import io.github.preschoolller.agentjava.core.events.MessageAppended;
 import io.github.preschoolller.agentjava.core.events.MessageCompleted;
 import io.github.preschoolller.agentjava.core.events.MessageDelta;
+import io.github.preschoolller.agentjava.core.events.MessageRemoved;
 import io.github.preschoolller.agentjava.core.events.Notice;
 import io.github.preschoolller.agentjava.core.events.NoticeLevel;
+import io.github.preschoolller.agentjava.core.events.RegenerateRejected;
 import io.github.preschoolller.agentjava.core.events.RoundCancelled;
 import io.github.preschoolller.agentjava.core.events.RoundFailed;
 import io.github.preschoolller.agentjava.core.events.RoundFinished;
@@ -117,7 +119,22 @@ public final class SwingRenderer implements EventListener {
         } else if (event instanceof RoundCancelled cancelled) {
             later(() -> window.setConversationGenerating(cancelled.sessionId(), false));
         } else if (event instanceof UserMessageRejected rejected) {
-            later(() -> window.showNotice(rejected.sessionId(), "消息未发送：" + rejected.reason()));
+            // 发送时输入框已清空：把留底的原文放回去，别吞字（见 Window.onUserMessageRejected）
+            later(() -> window.onUserMessageRejected(rejected.sessionId(), rejected.reason()));
+        } else if (event instanceof UserMessageConfirmed confirmed) {
+            later(() -> window.onUserMessageConfirmed(confirmed.sessionId()));
+        } else if (event instanceof RegenerateRejected rejected) {
+            later(() -> {
+                // 本机"重新生成"是先摘卡后发命令：被拒就把卡片按投影捞回来，别留一个空洞
+                if (rejected.sessionId() != null && rejected.sessionId().equals(window.getActiveSessionId())) {
+                    window.loadSession(rejected.sessionId());
+                }
+                window.showNotice(rejected.sessionId(),
+                        "无法重新生成：" + (rejected.reason() == null ? "核心拒绝" : rejected.reason()));
+            });
+        } else if (event instanceof MessageRemoved removed) {
+            forgetMessage(removed.sessionId(), removed.messageId());
+            later(() -> window.removeMessageCard(removed.sessionId(), removed.messageId()));
         } else if (event instanceof Notice notice) {
             later(() -> notice(notice));
         } else if (event instanceof SessionRemoved removed) {
@@ -130,13 +147,22 @@ public final class SwingRenderer implements EventListener {
             // 事件缺口：当前只提示。接侧栏/历史快照时在这里补一次 session()/snapshot() 全量拉取
             later(() -> window.showNotice(null,
                     "事件流缺口（since=" + gap.sinceSeq() + "，最早=" + gap.earliestSeq() + "），请重新打开会话"));
-        } else if (event instanceof ConfigChanged || event instanceof UserMessageConfirmed) {
-            // 明确不接：配置面板保存即有回执（不必重拉），用户卡片由 MessageAppended 建。
+        } else if (event instanceof ConfigChanged) {
+            // 明确不接：配置面板保存即有回执，不必重拉。
             // 显式列出，让下面那条兜底日志只为“新加事件忘了接”响起
         } else {
             // StateEvent 是 sealed，但 release 17 还没有穷举 switch（21 才有），漏接编译器不报
             LOG.warn("未处理的状态事件：{}", event.getClass().getSimpleName());
         }
+    }
+
+    /** 单条消息被删：摘掉它的流句柄/工具卡/审批索引（卡片由 Window 按 messageId 摘） */
+    private void forgetMessage(String sessionId, String messageId) {
+        String key = key(sessionId, messageId);
+        aiStreams.remove(key);
+        toolCards.remove(key);
+        callIds.values().removeIf(key::equals);
+        approvals.values().removeIf(key::equals);
     }
 
     /** 会话被删：把该会话的流句柄/工具卡/审批索引一并丢掉（键都是 sessionId/messageId 拼的） */

@@ -244,6 +244,9 @@ public class Window extends JFrame implements Sidebar.Sessions {
     /** 空白页（草稿）的目标工作区：null=默认；只在 activeId==null 时有意义。
      *  "新建对话"只换这块前端状态，不调 core——第一次真正提交时才建会话 */
     private String draftWorkspace;
+    /** 已发出、尚未被 core 确认的提交：会话 id → 原文。core 可能回 UserMessageRejected
+     *  （会话忙/会话没了），那时输入框已经清空，得靠这份把用户打的字放回去 */
+    private final Map<String, String> pendingSubmit = new HashMap<>();
     /** 会话内搜索（Ctrl+F）：搜索条 + 消息级匹配。匹配按卡片下标记，定位滚到卡片
      *  （骨架占位就有 bounds，滚动顺带触发窗口化重物化）+ 描边闪烁 */
     private JPanel searchBar;
@@ -1577,8 +1580,38 @@ public class Window extends JFrame implements Sidebar.Sessions {
         if (app == null) {
             return;
         }
-        app.deleteSession(sessionId);
+        if (isGenerating(sessionId)) {
+            // core 也拒删运行中的会话；在这里先拦一道，省得点了没反应
+            Ui.messageDialog(this, "删除", "这段会话还在生成，先停止再删除。");
+            return;
+        }
+        if (!app.deleteSession(sessionId)) {
+            Ui.messageDialog(this, "删除", "删除失败：会话可能已经不存在。");
+        }
         refreshSessions();
+    }
+
+    /**
+     * core 删掉了一条消息（MessageRemoved：重新生成删旧回答、插件改写历史）：按 id 摘卡。
+     * 界面可能已经乐观移除过（本机的"重新生成"先摘再发命令），找不到就是无操作。
+     */
+    public void removeMessageCard(String sessionId, String messageId) {
+        if (sessionId == null || messageId == null || !sessionId.equals(displayedConvId)) {
+            return;
+        }
+        for (int i = 0; i < messageCards.size(); i++) {
+            MessageCard card = messageCards.get(i);
+            if (messageId.equals(card.message.messageId())) {
+                messageCards.remove(i);
+                waterfallPanel.remove(card.card);
+                waterfallRowCount = Math.max(0, waterfallRowCount - 1);
+                refreshRegenerateButtons();
+                updateMaterialization();
+                waterfallPanel.revalidate();
+                waterfallPanel.repaint();
+                return;
+            }
+        }
     }
 
     /** 会话级偏好恢复：思考强度/权限模式下拉跟回该会话的选择；投影没值就保持当前选中不动 */
@@ -2878,8 +2911,36 @@ public class Window extends JFrame implements Sidebar.Sessions {
             sessionId = created.sessionId();
             loadSession(sessionId); // 建完立刻切过去，草稿态随之收掉
         }
+        pendingSubmit.put(sessionId, text);
         inputTextArea.setText("");
         inputHandler.accept(sessionId, text);
+    }
+
+    /**
+     * core 确认了这条用户消息（UserMessageConfirmed）：留底可以扔了。
+     * 事件与确认之间用户可能又切了会话，这里只按会话 id 清。
+     */
+    public void onUserMessageConfirmed(String sessionId) {
+        if (sessionId != null) {
+            pendingSubmit.remove(sessionId);
+        }
+    }
+
+    /**
+     * core 拒绝了这条提交（UserMessageRejected：会话忙 / 会话没了）：把原文放回输入框。
+     * 发送时输入框已清空，不放回去等于把用户打的字吞了。会话语义上仍可继续发，
+     * 所以只回填不弹窗打断；不是当前显示会话就存进它的草稿，切回去还在。
+     */
+    public void onUserMessageRejected(String sessionId, String reason) {
+        String text = sessionId == null ? null : pendingSubmit.remove(sessionId);
+        if (text != null && !text.isEmpty()) {
+            draftsByConversation.put(sessionId, text);
+            if (sessionId.equals(displayedConvId) && inputTextArea.getText().isBlank()) {
+                inputTextArea.setText(text);
+                inputTextArea.requestFocusInWindow();
+            }
+        }
+        showNotice(sessionId, "消息未发送：" + (reason == null || reason.isBlank() ? "核心拒绝" : reason));
     }
 
     /**
