@@ -72,8 +72,8 @@ public class CoreApp implements AgentApp {
     }
 
     @Override
-    public void submit(String sessionId, String clientMsgId, String text) {
-        appCommands.submit(sessionId, clientMsgId, text);
+    public void submit(String sessionId, String text) {
+        appCommands.submit(sessionId, text);
     }
 
     @Override

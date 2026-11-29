@@ -7,13 +7,13 @@ import io.github.preschoolller.agentjava.core.enums.MessageState;
 import io.github.preschoolller.agentjava.core.enums.Role;
 import io.github.preschoolller.agentjava.core.enums.SessionStatus;
 import io.github.preschoolller.agentjava.core.enums.ToolState;
-import io.github.preschoolller.agentjava.core.events.CloseReason;
-import io.github.preschoolller.agentjava.core.events.HostRequestClosed;
 import io.github.preschoolller.agentjava.core.events.MessageAppended;
 import io.github.preschoolller.agentjava.core.events.MessageCompleted;
 import io.github.preschoolller.agentjava.core.events.MessageDelta;
+import io.github.preschoolller.agentjava.core.events.MessageRemoved;
 import io.github.preschoolller.agentjava.core.events.Notice;
 import io.github.preschoolller.agentjava.core.events.NoticeLevel;
+import io.github.preschoolller.agentjava.core.events.RegenerateRejected;
 import io.github.preschoolller.agentjava.core.events.RoundCancelled;
 import io.github.preschoolller.agentjava.core.events.RoundCause;
 import io.github.preschoolller.agentjava.core.events.RoundFailed;
@@ -94,6 +94,7 @@ public class AgentLoop {
 
     /** 工具执行阶段的等待上限：审批等待不计入（那个靠用户点击/停止结束），只防工具 I/O 卡死拖住整轮 */
     private static final long TOOL_EXECUTE_TIMEOUT_SECONDS = 60;
+    private static final long POLL_EVENT_MILLIS = 30;
 
     /** 压缩轮后的续轮指令：压缩轮的响应是摘要而非对用户问题的回答，且水位线裁剪后请求里
      *  已没有 user 轮（[摘要]是纯 assistant 历史——Anthropic 直接 400，OpenAI 没有指令可
@@ -114,12 +115,23 @@ public class AgentLoop {
         this.hostRequestRegistry = hostRequestRegistry;
     }
 
-    public void submit(Conversation conversation, String userInput, boolean regenerate) {
-        if (!regenerate && (userInput == null || userInput.isBlank())) {
-            eventPublisher.publish(seq -> new UserMessageRejected(conversation.getId(), null, "blank input", seq));
+    public void submit(Conversation conversation, String userInput) {
+        if (userInput == null || userInput.isBlank()) {
+            eventPublisher.publish(seq -> new UserMessageRejected(conversation.getId(), "blank input", seq));
             return;
         }
-        tryStartAgentLoop(conversation, regenerate ? RoundCause.REGENERATE : RoundCause.SUBMIT, userInput);
+        tryStartAgentLoop(conversation, RoundCause.SUBMIT, userInput);
+    }
+
+    public void regenerate(Conversation conversation, String fromMessageId) {
+        // fromMessageId 暂不支持，目前只做最后一个 ai 消息删除
+        List<Message> messages = conversation.getMessages();
+        Message message = messages.get(messages.size() - 1);
+        if (message == null || !Message.Role.ROLE_AI.equals(message.role())) {
+            eventPublisher.publish(seq -> new RegenerateRejected(conversation.getId(), "cannot regenerate", seq));
+            return;
+        }
+        tryStartAgentLoop(conversation, RoundCause.REGENERATE, null);
     }
 
     public Map<String, SessionStatus> getSessionStatus(List<Conversation> conversations) {
@@ -149,10 +161,10 @@ public class AgentLoop {
         MessageAppended published = (MessageAppended) eventPublisher.publish(seq -> {
             Message userMessage = repo.appendMessage(conversationId, Message.Role.ROLE_USER, userInput);
             return new MessageAppended(conversationId,
-                    buildMessageView(conversationId, userMessage, MessageState.CONFIRMED), seq);
+                    buildMessageView(userMessage, MessageState.CONFIRMED), seq);
         });
         if (confirm) {
-            eventPublisher.publish(seq -> new UserMessageConfirmed(conversationId, null,
+            eventPublisher.publish(seq -> new UserMessageConfirmed(conversationId,
                     published.message().messageId(), seq));
         }
     }
@@ -166,13 +178,28 @@ public class AgentLoop {
     private void tryStartAgentLoop(Conversation conversation, RoundCause roundCause, String userInput) {
         AtomicBoolean token = tryAcquire(conversation.getId());
         if (token == null) {
+            switch (roundCause) {
+                case SUBMIT -> eventPublisher.publish(seq -> new UserMessageRejected(conversation.getId(), "not idle", seq));
+                case REGENERATE -> eventPublisher.publish(seq -> new RegenerateRejected(conversation.getId(), "cannot regenerate", seq));
+            }
             return; // 该会话已在生成：正常情况 UI 已拦，这里是后端兜底
         }
         if (RoundCause.SUBMIT.equals(roundCause)) {
             addUserMessage(repo, conversation, eventPublisher, userInput, true);
         }
         if (RoundCause.REGENERATE.equals(roundCause)) {
-            repo.removeLastMessage(conversation.getId());
+            StateEvent published = eventPublisher.publish(seq -> {
+                Message removed = repo.removeLastAiMessage(conversation.getId());
+                if (removed == null) {
+                    return null;
+                }
+                return new MessageRemoved(conversation.getId(), removed.messageId(), seq);
+            });
+            if (published == null) {
+                eventPublisher.publish(seq -> new RegenerateRejected(conversation.getId(), "cannot regenerate", seq));
+                running.remove(conversation.getId(), token);
+                return;
+            }
         }
         startAgentLoop(conversation, roundCause, token);
     }
@@ -213,6 +240,7 @@ public class AgentLoop {
             while (loopControl.hasMoreRounds() && !cancelled.get()) {
                 int round = loopControl.nextRound();
                 try {
+                    long roundStart = System.currentTimeMillis();
                     prepareParams = appendMessages(conversation, loopConfig); // 每轮快照：只重取历史，配置不动（建卡统一在 appendUiMessages）
                     boolean needCompress = doContextManage(conversation, prepareParams, loopConfig, justCompressed);
                     AiMessage aiMessage = appendUiMessages(conversation, needCompress);
@@ -225,6 +253,10 @@ public class AgentLoop {
                         loopControl.requestContinue();
                     }
                     justCompressed = needCompress;
+                    long roundEnd = System.currentTimeMillis();
+                    double elapsedSeconds = (roundEnd - roundStart) / 1000.0;
+                    eventPublisher.publish(seq -> new RoundFinished(conversation.getId(),
+                            buildUsageView(conversation, elapsedSeconds), !loopControl.hasMoreRounds(), seq));
                 } catch (Throwable e) {
                     LOG.error("agent loop exception", e);
                     eventPublisher.publish(seq -> new RoundFailed(conversation.getId(), e.getMessage(), seq));
@@ -238,8 +270,6 @@ public class AgentLoop {
             if (cancelled.get()) {
                 eventPublisher.publish(seq -> new RoundCancelled(conversation.getId(), seq));
             }
-            eventPublisher.publish(seq -> new RoundFinished(conversation.getId(),
-                    buildUsageView(conversation, elapsedSeconds), true, seq));
             LOG.info("loop of {} ends after {} rounds, elapsed {}s", conversation.getId(), loopControl.executed, elapsedSeconds);
             // 后台结果补偿（顺序关键：先放锁再查标记——bg 回调抢锁失败必然发生在放锁之前，
             // 本查必然能看见它留的标记）。生成期间送达的结果在链释放、会话已空闲时补一轮
@@ -333,10 +363,10 @@ public class AgentLoop {
         // 思考强度/权限模式读会话记忆；旧会话没盖过戳（字段 null）回落全局默认（RuntimeConfig.defaultEffort/defaultMode）
         ReasoningEffortEnum re = conversation.getReasoningEffort() != null
                 ? conversation.getReasoningEffort()
-                : RecordConverter.toRepoReasoningEffort(appSettings.getDefaultReasoningEffort());
+                : appSettings.getDefaultReasoningEffort();
         AgentMode mode = conversation.getAgentMode() != null
                 ? conversation.getAgentMode()
-                : RecordConverter.toRepoAgentMode(appSettings.getDefaultAgentMode());
+                : appSettings.getDefaultAgentMode();
         // 纯聊天不挂工具，工作区无所谓（保持 null：不建目录、系统提示词不注入）
         String workspace = AgentMode.CHAT == mode ? null : resolveWorkspace(conversation);
         String key = profile.getKey();
@@ -399,7 +429,7 @@ public class AgentLoop {
             events = providerStreamingResponse.blockingQueue();
             shouldStopBackend = providerStreamingResponse.shouldStop();
             BaseEvent event;
-            while (!cancelled.get() && !((event = events.take()) instanceof PoisonEvent)) {
+            while (!cancelled.get() && !((event = events.poll(POLL_EVENT_MILLIS, TimeUnit.MILLISECONDS)) instanceof PoisonEvent)) {
                 if (event instanceof ReasoningDeltaStartEvent) {
                     // 思考走前端卡片上的独立思考区，开始信号不必再拼进正文
                 } else if (event instanceof ReasoningDeltaEvent deltaEvent) {
@@ -453,7 +483,7 @@ public class AgentLoop {
                     toolCalls.add(performToolCall(toolCall, toolCallHandle));
                     doneCalls.add(e.callId());
                 } else if (event instanceof ResponseCompleteEvent complete) {
-                    updateUsageInfo(conversation, cancelled, complete.inputTokens(), complete.outputTokens(), roundStartNanos);
+                    updateUsageInfo(repo, conversation, cancelled, complete.inputTokens(), complete.outputTokens(), roundStartNanos);
                 } else if (event instanceof ErrorMessageEvent error) {
                     // 流式错误（visitError/visitFailed/visitIncomplete/SSE 异常发射，后端接线待做）：
                     // 通知气泡展示，流本身照常走到毒丸收束
@@ -465,6 +495,7 @@ public class AgentLoop {
             LOG.error("agent 流式轮被中断", e);
         } catch (RuntimeException e) {
             eventPublisher.publish(seq -> new Notice(conversation.getId(), NoticeLevel.ERROR, "Error: " + e.getMessage(), seq));
+            throw e;
         } finally {
             aiMessage.finish(); // 停止也走 finish：已生成部分照常保留并落库
             if (cancelled.get() && shouldStopBackend != null) {
@@ -530,12 +561,12 @@ public class AgentLoop {
     /**
      * 用量落到会话上（Conversation.Usage，会话级数据源）
      */
-    private static void updateUsageInfo(Conversation conversation, AtomicBoolean cancelled,
+    private static void updateUsageInfo(ConversationRepository repo, Conversation conversation, AtomicBoolean cancelled,
                                         long inputTokens, long outputTokens, long roundStartNanos) {
         if (!cancelled.get() && (inputTokens > 0 || outputTokens > 0)) {
             double elapsedSeconds = (System.nanoTime() - roundStartNanos) / 1_000_000_000.0;
             Conversation.Usage usage = new Conversation.Usage(inputTokens, outputTokens, elapsedSeconds);
-            conversation.setUsage(usage);
+            repo.setUsage(conversation.getId(), usage);
         }
     }
 
@@ -555,20 +586,24 @@ public class AgentLoop {
         LOG.info("审批工具： {}， 是否额外申请：{}", toolCall.getTool().name(), additionalRequest);
         ToolCallHandle handle = callIdHandleMap.get(toolCall.getCallId());
         if (handle == null || cancelled.get()) {
-            // 自动拒绝的三个分支之一。出现过"没人点却自动拒绝"（间歇性），每个分支留日志
-            // 便于下次 occurrence 定位：卡片缺失 / 用户已停止 / 等待被中断
             LOG.info("审批自动拒绝：handle={} cancelled={}",
                     handle == null ? "缺失(callId=" + toolCall.getCallId() + ")" : "在册", cancelled.get());
             return false; // 没有卡片可挂 / 已经叫停：宁可拦下也不静默执行
         }
         CompletableFuture<Boolean> decision = new CompletableFuture<>();
         try {
-            handle.requestApproval(decision);
+            long deadlineEpochMs = System.currentTimeMillis() + 60_000;
+            handle.requestApproval(decision, deadlineEpochMs);
             while (!cancelled.get()) {
                 try {
                     return Boolean.TRUE.equals(decision.get(200, TimeUnit.MILLISECONDS));
                 } catch (TimeoutException stillWaiting) {
                     // 用户还没点，继续等
+                    if (System.currentTimeMillis() > deadlineEpochMs) {
+                        LOG.warn("超过60秒未处理，自动拒绝");
+                        decision.cancel(true);
+                        return false;
+                    }
                 } catch (CancellationException rejected) {
                     LOG.info("审批自动拒绝：decision 被取消");
                     return false;
@@ -735,7 +770,7 @@ public class AgentLoop {
         }
     }
 
-    private static MessageView buildMessageView(String conId, Message message, MessageState messageState) {
+    private static MessageView buildMessageView(Message message, MessageState messageState) {
         Role role = RecordConverter.toRole(message.role());
         if (role == null) {
             return null;
@@ -756,36 +791,27 @@ public class AgentLoop {
                 RecordConverter.toToolState(message.toolStatus()), false);
     }
 
-    abstract class Flusher {
-
-        private final Timer timer = new Timer(true);
-
-        {
-            timer.schedule(new TimerTask() {
-                @Override
-                public void run() {
-                    flush();
-                }
-            }, 500, 500);
-        }
-
-        abstract void flush();
-    }
-
-    class AiMessage extends Flusher {
+    class AiMessage {
         final String conId;
         Message message;
         final StringBuffer thinking = new StringBuffer();
         final StringBuffer content =  new StringBuffer();
         private boolean thinkDone;
+        private final Timer timer = new Timer(true);
 
         AiMessage(String conId) {
             this.conId = conId;
             eventPublisher.publish(seq -> {
                 message = repo.appendMessage(conId, Message.Role.ROLE_AI, "");
                 return new MessageAppended(conId,
-                        buildMessageView(conId, message, MessageState.PENDING), seq);
+                        buildMessageView(message, MessageState.PENDING), seq);
             });
+            timer.schedule(new TimerTask() {
+                @Override
+                public void run() {
+                    flush();
+                }
+            }, 500, 500);
         }
 
         public void appendContent(String delta) {
@@ -810,14 +836,13 @@ public class AgentLoop {
         }
 
         public void finish() {
-            super.timer.cancel();
+            timer.cancel();
             eventPublisher.publish(seq -> {
                 repo.updateMessageContent(conId, message.messageId(), content.toString(), thinking.toString());
                 return new MessageCompleted(conId, message.messageId(), seq);
             });
         }
 
-        @Override
         void flush() {
             repo.updateMessageContent(conId, message.messageId(), content.toString(), thinking.toString());
         }
@@ -834,7 +859,7 @@ public class AgentLoop {
             this.conId = conversationId;
             eventPublisher.publish(seq -> {
                 message = repo.appendToolCall(conversationId, name, "", callId);
-                return new MessageAppended(conversationId, buildMessageView(conId, message, MessageState.PENDING), seq);
+                return new MessageAppended(conversationId, buildMessageView(message, MessageState.PENDING), seq);
             });
         }
 
@@ -861,37 +886,13 @@ public class AgentLoop {
             eventPublisher.publish(seq -> new MessageCompleted(conId, message.messageId(), seq));
         }
 
-        public void requestApproval(CompletableFuture<Boolean> decision) {
-            long waitingMillis = 60_000L;
-            String requestId = hostRequestRegistry.makeRequest(
+        public String requestApproval(CompletableFuture<Boolean> decision, long deadlineEpochMs) {
+            return hostRequestRegistry.makeRequest(
                     answer -> processAnswer(decision, answer),
-                    id -> getRequest(id, waitingMillis));
-            CloseReason reason;
-            try {
-                decision.get(waitingMillis, TimeUnit.MILLISECONDS);
-                reason = CloseReason.ANSWERED;
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                LOG.warn("Interrupted while waiting for tool {} approval", message.toolName(), e);
-                decision.cancel(true);
-                reason = CloseReason.CANCELLED;
-            } catch (ExecutionException e) {
-                LOG.warn("Execution exception while waiting for tool {} approval", message.toolName(), e);
-                reason = CloseReason.AUTO_REJECTED;
-            } catch (TimeoutException e) {
-                LOG.warn("Timeout while waiting for tool {} approval", message.toolName(), e);
-                decision.cancel(true);
-                reason = CloseReason.TIMEOUT;
-            } catch (CancellationException e) {
-                LOG.warn("Cancellation while waiting for tool {} approval", message.toolName(), e);
-                reason = CloseReason.CANCELLED;
-            }
-            CloseReason finalReason = reason;
-            eventPublisher.publish(seq -> new HostRequestClosed(requestId, conId, finalReason, seq));
+                    id -> getRequest(id, deadlineEpochMs));
         }
 
-        private HostRequests.Request getRequest(String id, long waitingMillis) {
-            long deadlineEpochMs = System.currentTimeMillis() + waitingMillis;
+        private HostRequests.Request getRequest(String id, long deadlineEpochMs) {
             HostRequests.ApprovalPayload payload = new HostRequests.ApprovalPayload(message.toolName(),
                     args.toString(), args.toString());
             HostRequests.Request request = new HostRequests.Request(id, conId, message.callId(),

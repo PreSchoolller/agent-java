@@ -1,8 +1,8 @@
 package io.github.preschoolller.agentjava.core.repository;
 
-import io.github.preschoolller.agentjava.core.enums.AgentMode;
-import io.github.preschoolller.agentjava.core.enums.ReasoningEffort;
+import io.github.preschoolller.agentjava.spi.enums.AgentMode;
 import io.github.preschoolller.agentjava.spi.common.Constants;
+import io.github.preschoolller.agentjava.spi.enums.ReasoningEffortEnum;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -102,7 +102,7 @@ public final class AppSettings {
     private String activeContextHandler;
 
     /** 全局默认思考强度：会话未盖戳时的回落值（RuntimeConfig.defaultEffort） */
-    private ReasoningEffort defaultReasoningEffort = ReasoningEffort.HIGH;
+    private ReasoningEffortEnum defaultReasoningEffort = ReasoningEffortEnum.HIGH;
 
     /** 全局默认权限模式：会话未盖戳时的回落值（RuntimeConfig.defaultMode） */
     private AgentMode defaultAgentMode = AgentMode.EDIT;
@@ -282,13 +282,13 @@ public final class AppSettings {
     }
 
     /** 全局默认思考强度（会话未盖戳时的回落值） */
-    public ReasoningEffort getDefaultReasoningEffort() {
+    public ReasoningEffortEnum getDefaultReasoningEffort() {
         return defaultReasoningEffort;
     }
 
     /** 写全局默认思考强度；null=回落内置默认（HIGH） */
-    public void setDefaultReasoningEffort(ReasoningEffort effort) {
-        defaultReasoningEffort = effort == null ? ReasoningEffort.HIGH : effort;
+    public void setDefaultReasoningEffort(ReasoningEffortEnum effort) {
+        defaultReasoningEffort = effort == null ? ReasoningEffortEnum.HIGH : effort;
     }
 
     /** 全局默认权限模式（会话未盖戳时的回落值） */
@@ -791,8 +791,8 @@ public final class AppSettings {
         String contextHandler = properties.getProperty("activeContextHandler");
         activeContextHandler = contextHandler == null || contextHandler.isBlank() ? null : contextHandler.strip();
         // 全局回落值：缺键/手工改坏都落内置默认，不炸启动
-        defaultReasoningEffort = loadEnum(ReasoningEffort.class,
-                properties.getProperty("default.reasoningEffort"), ReasoningEffort.HIGH);
+        defaultReasoningEffort = loadEnum(ReasoningEffortEnum.class,
+                properties.getProperty("default.reasoningEffort"), ReasoningEffortEnum.HIGH);
         defaultAgentMode = loadEnum(AgentMode.class,
                 properties.getProperty("default.agentMode"), AgentMode.EDIT);
         // MCP 服务器名单：缺键=没有；坏 JSON/坏条目宽容处理——坏 JSON 整块丢，名字空白的条目丢弃

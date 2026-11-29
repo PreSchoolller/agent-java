@@ -18,7 +18,7 @@ public interface AppCommands {
     String forkSession(String sessionId, String fromMessageId);
 
     // 对话，全部异步、立即返回
-    void submit(String sessionId, String clientMsgId, String text);
+    void submit(String sessionId, String text);
 
     void regenerate(String sessionId, String fromMessageId);
 

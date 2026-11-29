@@ -995,6 +995,41 @@ class WindowGuiTest {
     }
 
     /**
+     * 提交被 core 拒掉时不能吞字：发送是"先清空再发"，`UserMessageRejected` 到达后必须把
+     * 留底的原文放回输入框；顺带验 `MessageRemoved` 的按 id 摘卡（本机重新生成已先摘，幂等）。
+     */
+    @Test
+    @Order(22)
+    void s22_rejectedSubmitRefillsInput() throws Exception {
+        TestApp.Session session = store.newConversation();
+        edt(() -> WINDOW.loadSession(session.getId()));
+        Thread.sleep(200);
+        // 故意不落库：模拟 core 抢锁失败/会话没了直接拒绝
+        edt(() -> WINDOW.onInputSubmitted((id, text) -> {
+        }));
+        String text = "这条会被拒绝";
+        edt(() -> WINDOW.getInputTextArea().setText(text));
+        edt(() -> WINDOW.getInputTextArea().dispatchEvent(pressedEnter(0)));
+        Thread.sleep(200);
+        assertEquals("", WINDOW.getInputTextArea().getText(), "发送先清空（乐观）");
+        edt(() -> WINDOW.onUserMessageRejected(WINDOW.getActiveSessionId(), "not idle"));
+        Thread.sleep(300);
+        assertEquals(text, WINDOW.getInputTextArea().getText(), "被拒后原文回填输入框");
+        assertTrue(uiHasTextPaneContaining("消息未发送"), "同时给出拒绝提示");
+
+        // MessageRemoved：按 messageId 摘掉对应卡片
+        String aiText = "这条会被 MessageRemoved 摘掉";
+        Message ai = store.appendMessage(session.getId(), Message.ROLE_AI, aiText);
+        edt(() -> WINDOW.loadSession(session.getId()));
+        Thread.sleep(300);
+        assertTrue(uiHasTextPaneContaining(aiText), "卡片在");
+        edt(() -> WINDOW.removeMessageCard(session.getId(), ai.messageId()));
+        Thread.sleep(300);
+        assertFalse(uiHasTextPaneContaining(aiText), "按 id 摘掉后卡片不在");
+        edt(() -> WINDOW.getInputTextArea().setText(""));
+    }
+
+    /**
      * 输入框回车键位（换行需求）：纯回车发送；Shift+回车 / Ctrl+回车 / Shift+Ctrl+回车
      * 不发送、由自己往光标处插 \n（默认 binding 对修饰回车不可靠，见踩坑 #32）。合成
      * KeyEvent 走真实监听器路径。**不依赖"会话已有消息"**：活跃会话在此刻可能是空的，

@@ -8,7 +8,6 @@ import io.github.preschoolller.agentjava.frontend.prefs.AppSettingsPreferences;
 import org.slf4j.LoggerFactory;
 
 import javax.swing.SwingUtilities;
-import java.util.UUID;
 
 /**
  * Swing 前端的组合根：建窗、订阅事件、把 UI 动作翻译成 {@link AgentApp} 的命令。
@@ -58,7 +57,7 @@ public final class SwingApp {
                 window.showNotice(sessionId, "核心未就绪，消息未发送。");
                 return;
             }
-            app.submit(sessionId, UUID.randomUUID().toString(), text);
+            app.submit(sessionId, text);
         });
 
         window.onRegenerate(sessionId -> {

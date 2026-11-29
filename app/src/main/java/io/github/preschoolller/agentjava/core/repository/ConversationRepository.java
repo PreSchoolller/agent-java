@@ -1,35 +1,49 @@
 package io.github.preschoolller.agentjava.core.repository;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import io.github.preschoolller.agentjava.backend.maintenance.ShutDownJob;
 import io.github.preschoolller.agentjava.spi.common.Constants;
 import io.github.preschoolller.agentjava.spi.enums.AgentMode;
 import io.github.preschoolller.agentjava.spi.enums.ReasoningEffortEnum;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.Timer;
+import java.util.TimerTask;
 import java.util.UUID;
 
 import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
 
-public class ConversationRepository {
+public class ConversationRepository implements Closeable {
 
     /**
      * 历史文件格式版本：v1 = {"version":1,"conversations":[...]}。以后加字段先升它再改 load
      */
     private static final int HISTORY_VERSION = 1;
+    private static final long SAVE_DELAY = 500;
+    private static final Logger LOG = LoggerFactory.getLogger(ConversationRepository.class);
 
-    protected final Path file;
+    private final Path file;
     // 单会话文件目录（文件名即会话 id）
-    protected final Path sessionsDir;
+    private final Path sessionsDir;
+    private final List<Conversation> conversations = new ArrayList<>();
+    private final Timer timer;
+    private final Object ioLock = new Object();
 
-    protected final List<Conversation> conversations = new ArrayList<>();
-    protected final List<Runnable> changeListeners = new ArrayList<>();
+    private final Set<String> pendingToBeSaved;
+    private volatile boolean metaDirty;
 
     public ConversationRepository() {
         this(Constants.APP_USER_DIR.resolve("history.json"));
@@ -38,32 +52,30 @@ public class ConversationRepository {
     public ConversationRepository(Path file) {
         this.file = file;
         this.sessionsDir = file.getParent().toAbsolutePath().resolve("sessions");
+        pendingToBeSaved = new HashSet<>();
         load();
+        timer = new Timer(true);
+        timer.schedule(new TimerTask() {
+            @Override
+            public void run() {
+                try {
+                    flush();
+                } catch (Throwable t) {
+                    LOG.error("conversation repository timer ran into a throwable: ", t);
+                }
+            }
+        }, SAVE_DELAY, SAVE_DELAY);
+        ShutDownJob.addShutDownHook(this::close);
     }
 
-    public void addChangeListener(Runnable listener) {
-        changeListeners.add(listener);
-    }
-
-    /**
-     * 注销监听（侧栏随主窗口重建换新时，旧实例用它解除订阅）
-     */
-    public void removeChangeListener(Runnable listener) {
-        changeListeners.remove(listener);
-    }
-
-    protected void fireChanged() {
-        changeListeners.forEach(Runnable::run);
-    }
-
-    public List<Conversation> getConversations() {
+    public synchronized List<Conversation> getConversations() {
         return List.copyOf(conversations);
     }
 
     /**
      * 同 newConversation(workspace)，用默认工作区
      */
-    public Conversation newConversation() {
+    public synchronized Conversation newConversation() {
         return newConversation(null);
     }
 
@@ -71,20 +83,16 @@ public class ConversationRepository {
      * 新建一段对话；
      * workspace 为会话绑定的工作区目录（规范化绝对路径），null = 默认工作区
      */
-    public Conversation newConversation(String workspace) {
+    public synchronized Conversation newConversation(String workspace) {
         Conversation created = Conversation.create();
-        created.attachSaver(() -> saveAndSyncSession(created));
         created.setWorkspace(workspace);
         conversations.add(0, created);
-        save();
-        fireChanged();
         return created;
     }
 
     /**
      * 按 id 查找会话；不存在就用该 id 新建（外部注入用：外部会话 id 必须稳定映射到同一会话，
-     * 如 dsh-shim 的 "bili-whale"）。与 newConversation 不同：不复用现有空会话。
-     * 须在 EDT 上调用（save/fireChanged 与既有落库路径同约束）。
+     * 如 dsh-shim 的 "bili-whale"）。
      */
     public synchronized Conversation getOrCreate(String id, String workspace) {
         Conversation existing = findById(id);
@@ -92,48 +100,54 @@ public class ConversationRepository {
             return existing;
         }
         Conversation created = new Conversation(id, "", System.currentTimeMillis(), System.currentTimeMillis());
-        created.attachSaver(() -> saveAndSyncSession(created));
         created.setWorkspace(workspace);
         conversations.add(0, created);
-        save();
-        fireChanged();
         return created;
     }
 
-    public void rename(String id, String title) {
+    public synchronized void rename(String id, String title) {
         Conversation conversation = findById(id);
         if (conversation == null || title.isBlank()) {
             return;
         }
         conversation.setTitle(title.strip());
-        saveAndSyncSession(conversation);
-        fireChanged();
+        markMetaDirty();
     }
 
     /**
      * 置顶/取消置顶（侧栏排序时置顶优先），变更落盘并通知
      */
-    public void setPinned(String id, boolean pinned) {
+    public synchronized void setPinned(String id, boolean pinned) {
         Conversation conversation = findById(id);
         if (conversation == null || conversation.isPinned() == pinned) {
             return;
         }
         conversation.setPinned(pinned);
-        saveAndSyncSession(conversation);
-        fireChanged();
+        markMetaDirty();
     }
 
-    public void remove(String id) {
-        conversations.removeIf(conversation -> conversation.getId().equals(id));
-        deleteSessionFile(id);
-        save();
-        fireChanged();
+    public synchronized void setUsage(String id, Conversation.Usage usage) {
+        Conversation conversation = findById(id);
+        if (conversation == null || Objects.equals(conversation.getUsage(), usage)) {
+            return;
+        }
+        conversation.setUsage(usage);
+        markMetaDirty();
+    }
+
+    public synchronized void remove(String id) {
+        Conversation conversation = findById(id);
+        if (conversation == null) {
+            return;
+        }
+        conversations.remove(conversation);
+        requestSave(conversation);
     }
 
     /**
      * 向指定会话追加一条消息，会话同时挪到"最近使用"首位
      */
-    public Message appendMessage(String id, Message.Role role, String text) {
+    public synchronized Message appendMessage(String id, Message.Role role, String text) {
         Conversation conversation = findById(id);
         if (conversation == null) {
             throw new IllegalArgumentException("会话不存在: " + id);
@@ -141,26 +155,24 @@ public class ConversationRepository {
         Message message = conversation.addMessage(role, text);
         conversations.remove(conversation);
         conversations.add(0, conversation);
-        saveAndSyncSession(conversation);
-        fireChanged();
+        requestSave(conversation);
         return message;
     }
 
     /**
-     * 追加上下文压缩水位线标记（Main 的压缩轮在 handle 成功后于 EDT 调用）：
-     * 落盘走 saveAndSyncSession 与消息同机制（后台会话的标记也落自己的库），
+     * 追加上下文压缩水位线标记
+     * 落盘走 requestSave 与消息同机制（后台会话的标记也落自己的库），
      * 不挪"最近使用"位、fireChanged 对显示中的会话是无操作（onStoreChanged 只在
      * 活动会话变化时重建瀑布流），所以标记不会出卡——它本来就不渲染。
      * 返回标记消息记录；会话不存在返回 null。
      */
-    public Message appendContextMarker(String id) {
+    public synchronized Message appendContextMarker(String id) {
         Conversation conversation = findById(id);
         if (conversation == null) {
             return null;
         }
         Message message = conversation.addContextMarker();
-        saveAndSyncSession(conversation);
-        fireChanged();
+        requestSave(conversation);
         return message;
     }
 
@@ -168,7 +180,7 @@ public class ConversationRepository {
      * 从指定会话的一条 AI 回复处分叉出新会话并设为当前：分叉点之前（含这条回复）的消息
      * 原样复制进新会话，从该对话状态继续，原会话不动
      */
-    public Conversation fork(String id, String targetId) {
+    public synchronized Conversation fork(String id, String targetId) {
         Conversation source = findById(id);
         if (source == null) {
             return null;
@@ -189,25 +201,22 @@ public class ConversationRepository {
         }
         Conversation forked = Conversation.fork(messages.subList(0, cut + 1), source.getTitle(),
                 source.getWorkspace());
-        forked.attachSaver(() -> saveAndSyncSession(forked));
         conversations.add(0, forked);
-        saveAndSyncSession(forked);
-        fireChanged();
+        requestSave(forked);
         return forked;
     }
 
     /**
      * 删除指定会话的最后一条消息（重新生成时由后端先删旧回答），返回被删消息；没有则返回 null
      */
-    public Message removeLastMessage(String id) {
+    public synchronized Message removeLastAiMessage(String id) {
         Conversation conversation = findById(id);
         if (conversation == null) {
             return null;
         }
         Message removed = conversation.removeLast();
         if (removed != null) {
-            saveAndSyncSession(conversation);
-            fireChanged();
+            requestSave(conversation);
         }
         return removed;
     }
@@ -215,15 +224,14 @@ public class ConversationRepository {
     /**
      * 流式输出结束的落库：正文与独立思考一起写回，返回替换后的新记录
      */
-    public Message updateMessageContent(String id, String target, String text, String thinking) {
+    public synchronized Message updateMessageContent(String id, String target, String text, String thinking) {
         Conversation conversation = findById(id);
         if (conversation == null) {
             return null;
         }
         Message updated = conversation.updateMessageContent(target, text, thinking);
         if (updated != null) {
-            saveAndSyncSession(conversation);
-            fireChanged();
+            requestSave(conversation);
         }
         return updated;
     }
@@ -231,7 +239,7 @@ public class ConversationRepository {
     /**
      * 追加一条工具调用消息（"运行中"占位，agent 循环每次调工具时先调这个），返回消息记录
      */
-    public Message appendToolCall(String id, String toolName, String argsSummary, String callId) {
+    public synchronized Message appendToolCall(String id, String toolName, String argsSummary, String callId) {
         Conversation conversation = findById(id);
         if (conversation == null) {
             throw new IllegalArgumentException("会话不存在: " + id);
@@ -239,23 +247,21 @@ public class ConversationRepository {
         Message message = conversation.addToolCall(toolName, argsSummary, callId);
         conversations.remove(conversation);
         conversations.add(0, conversation);
-        saveAndSyncSession(conversation);
-        fireChanged();
+        requestSave(conversation);
         return message;
     }
 
     /**
      * 工具执行完成后的落库：回填结果并写终态，返回替换后的新记录
      */
-    public Message completeToolCall(String id, String target, String result, boolean success, String arguments) {
+    public synchronized Message completeToolCall(String id, String target, String result, boolean success, String arguments) {
         Conversation conversation = findById(id);
         if (conversation == null) {
             return null;
         }
         Message updated = conversation.updateToolResult(target, result, success, arguments);
         if (updated != null) {
-            saveAndSyncSession(conversation);
-            fireChanged();
+            requestSave(conversation);
         }
         return updated;
     }
@@ -264,15 +270,14 @@ public class ConversationRepository {
      * 后台任务完成的落库（agent 循环 markDone 回调）：按 callId 找到"后台运行中"的工具消息，
      * 追加输出并翻"后台完成"终态；返回替换后的新记录，会话不存在/没找到返回 null
      */
-    public Message completeBackGroundTask(String id, String callId, String output) {
+    public synchronized Message completeBackGroundTask(String id, String callId, String output) {
         Conversation conversation = findById(id);
         if (conversation == null) {
             return null;
         }
         Message updated = conversation.updateBackGroundResult(callId, output);
         if (updated != null) {
-            saveAndSyncSession(conversation);
-            fireChanged();
+            requestSave(conversation);
         }
         return updated;
     }
@@ -283,15 +288,14 @@ public class ConversationRepository {
      * 输出不在这里带：markDone（EOF 后的完整缓冲）随后经 completeBackGroundTask 的
      * bg-killed 分支补进结果区并触发注入/续轮
      */
-    public Message terminateBackGroundTask(String id, String callId) {
+    public synchronized Message terminateBackGroundTask(String id, String callId) {
         Conversation conversation = findById(id);
         if (conversation == null) {
             return null;
         }
         Message updated = conversation.updateBackGroundKilled(callId);
         if (updated != null) {
-            saveAndSyncSession(conversation);
-            fireChanged();
+            requestSave(conversation);
         }
         return updated;
     }
@@ -299,11 +303,11 @@ public class ConversationRepository {
     /**
      * 按会话 id 取会话（后台任务终止等按 id 定向的场景用，Main 不持有 Conversation 对象）；不存在返回 null
      */
-    public Conversation getConversation(String id) {
+    public synchronized Conversation getConversation(String id) {
         return id == null ? null : findById(id);
     }
 
-    protected Conversation findById(String id) {
+    private synchronized Conversation findById(String id) {
         if (id == null) {
             return null;
         }
@@ -318,9 +322,17 @@ public class ConversationRepository {
     /**
      * 仅保存元数据，会话由钩子保存
      */
-    public synchronized void save() {
+    private void save() {
+        List<Conversation> snapShot;
+        synchronized (this) {
+            if (!metaDirty) {
+                return;
+            }
+            snapShot = List.copyOf(conversations);
+            metaDirty = false;
+        }
         List<Object> array = new ArrayList<>();
-        for (Conversation conversation : conversations) {
+        for (Conversation conversation : snapShot) {
             if (conversation.isKnownEmpty()) {
                 deleteSessionFile(conversation.getId());
                 continue;
@@ -338,28 +350,54 @@ public class ConversationRepository {
             Files.writeString(tempPath, JsonKit.write(root));
             Files.move(tempPath, file, ATOMIC_MOVE);
         } catch (IOException e) {
-            System.err.println("保存会话历史失败: " + e.getMessage());
+            synchronized (this) {
+                metaDirty = true;
+            }
+            LOG.error("failed to save meta file: ", e);
         }
     }
 
-    public void saveAndSyncSession(Conversation changed) {
-        save();
-        if (!changed.isLoaded() || changed.isKnownEmpty()) {
+    private synchronized void markMetaDirty() {
+        metaDirty = true;
+    }
+
+    private synchronized void requestSave(Conversation changed) {
+        if (changed == null) {
             return;
         }
-        saveSession(changed);
+        metaDirty = true;
+        pendingToBeSaved.add(changed.getId());
     }
 
-    public void saveSession(String conversationId) {
-        Conversation conversation = findById(conversationId);
-        if (conversation == null) {
-            return;
+    void requestFlush() {
+        flush();
+    }
+
+    private void flush() {
+        synchronized (ioLock) {
+            save();
+            Map<String, List<Message>> snapShot = new HashMap<>();
+            List<String> deleteIds = new ArrayList<>();
+            synchronized (this) {
+                for (String changedId : pendingToBeSaved) {
+                    Conversation changed = findById(changedId);
+                    if (changed == null || !changed.isLoaded() || changed.isKnownEmpty()) {
+                        deleteIds.add(changedId);
+                        continue;
+                    }
+                    snapShot.put(changed.getId(), changed.getMessages());
+                }
+                pendingToBeSaved.clear();
+            }
+            for (Map.Entry<String, List<Message>> changedEntry : snapShot.entrySet()) {
+                String id = changedEntry.getKey();
+                List<Message> messages = changedEntry.getValue();
+                syncSession(JsonKit.toJsonString(messages), id);
+            }
+            for (String id : deleteIds) {
+                deleteSessionFile(id);
+            }
         }
-        saveSession(conversation);
-    }
-
-    public void saveSession(Conversation conversation) {
-        syncNewHistory(serializeMessages(conversation), conversation.getId());
     }
 
     private Map<String, Object> serializeConversation(Conversation conversation) {
@@ -396,12 +434,7 @@ public class ConversationRepository {
         return map;
     }
 
-    protected static String serializeMessages(Conversation conversation) {
-        List<Object> messages = new ArrayList<>(conversation.getMessages());
-        return JsonKit.toJsonString(messages);
-    }
-
-    protected void syncNewHistory(String messages, String conversationId) {
+    private void syncSession(String messages, String conversationId) {
         // 同步保存单个会话到 sessions/<会话id>，同样走临时文件 + 原子改名
         try {
             Path tempPath = sessionsDir.resolve("temp-" + conversationId);
@@ -410,19 +443,19 @@ public class ConversationRepository {
             Files.writeString(tempPath, messages);
             Files.move(tempPath, realPath, ATOMIC_MOVE);
         } catch (IOException e) {
-            System.err.println("保存单会话历史失败: " + conversationId + " " + e.getMessage());
+            LOG.error("failed to save session file: {}", conversationId, e);
         }
     }
 
-    protected void deleteSessionFile(String id) {
+    private void deleteSessionFile(String id) {
         try {
             Files.deleteIfExists(sessionsDir.resolve(id));
         } catch (IOException e) {
-            System.err.println("删除单会话历史失败，id：" + id + " " + e.getMessage());
+            LOG.error("failed to delete session file: {}", id, e);
         }
     }
 
-    protected void load() {
+    private synchronized void load() {
         if (!Files.exists(file)) {
             return;
         }
@@ -470,18 +503,17 @@ public class ConversationRepository {
                 // 消息只认单会话文件（文件名=会话 id）——旧格式内嵌消息不迁移，读到坏文件按无消息处理
                 String id = conversation.getId();
                 conversation.attachLoader(() -> readSessionMessages(id));
-                conversation.attachSaver(() -> saveAndSyncSession(conversation));
                 conversations.add(conversation);
             }
         } catch (Exception e) {
-            System.err.println("读取会话历史失败（忽略旧文件）: " + e.getMessage());
+            LOG.error("failed to load conversations: ", e);
         }
     }
 
     /**
      * 读单个会话文件并转成消息列表；文件缺失或损坏按无消息处理（只在该会话消息首次被触达时调用一次）
      */
-    private List<Message> readSessionMessages(String id) {
+    private synchronized List<Message> readSessionMessages(String id) {
         List<Message> messages = new ArrayList<>();
         Path sessionFile = sessionsDir.resolve(id);
         if (!Files.exists(sessionFile)) {
@@ -505,7 +537,7 @@ public class ConversationRepository {
                 messages.add(item);
             }
         } catch (IOException | RuntimeException exception) {
-            System.err.println("读取单会话历史出错，该会话按无消息加载: " + id + " " + exception.getMessage());
+            LOG.error("failed to load messages, fall back to empty message: {}", id, exception);
             return new ArrayList<>(); // 半截文件：已解析出来的也不要用，展示空会话比展示半截历史好
         }
         return messages;
@@ -535,5 +567,11 @@ public class ConversationRepository {
         } catch (IllegalArgumentException e) {
             return null;
         }
+    }
+
+    @Override
+    public void close() {
+        timer.cancel();
+        flush();
     }
 }

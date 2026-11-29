@@ -45,7 +45,7 @@ public class Main {
         if (app.ensureSession(id, null) == null) {
             return null;
         }
-        app.submit(id, null, text);
+        app.submit(id, text);
         return id;
     }
 

@@ -22,28 +22,28 @@ public class Conversation {
     public static final Message.Role ROLE_CONTEXT_MANAGER = Message.Role.ROLE_CONTEXT_MANAGER;
 
     private final String id;
-    private String title;
+    private volatile String title;
     private final long createdAt;
-    private long updatedAt;
-    private boolean pinned;
+    private volatile long updatedAt;
+    private volatile boolean pinned;
     /** 工作区（规范化的绝对路径）：本会话里 agent 工具的相对路径基准；null = 默认工作区
      *  （AppSettings.defaultWorkspace——默认位置以后可换，没绑过的会话跟着走） */
-    private String workspace;
+    private volatile String workspace;
     /** 本会话最后使用的模型（裸模型名 + 所属方案名）：输入区下拉的会话级记忆，
      *  切回会话/重启后恢复选中；null = 没记录（没发过消息的会话），随会话落盘 history */
-    private String modelName;
-    private String modelProfile;
+    private volatile String modelName;
+    private volatile String modelProfile;
     /** 本会话最后使用的思考强度/权限模式（输入区下拉的会话级记忆，与模型记忆同一套路）：
      *  发送/重新生成时盖戳、切回会话恢复、随会话落盘。链启动读这里而不是全局下拉——
      *  后台会话续轮/补偿链若读下拉，读到的是当前显示会话的选择（串台）。
      *  null = 没记录（旧会话/没发过消息），消费端回落输入区当前值 */
-    private ReasoningEffortEnum reasoningEffort;
-    private AgentMode agentMode;
+    private volatile ReasoningEffortEnum reasoningEffort;
+    private volatile AgentMode agentMode;
     /** 本会话最近一轮的用量（tokens/耗时），用量胶囊的会话级数据源：每轮 ResponseCompleteEvent
      *  写入，切回会话时由 Window 据此恢复胶囊；随会话索引落盘——以后做上下文管理
      *  （按会话 token 消耗裁剪/预估）也用这份数据。null = 本会话还没跑过轮（胶囊不占位）。
      *  为什么放会话上而不是全局变量：后台会话 A 的轮次不该静默丢，也不该盖掉显示中会话 B 的胶囊 */
-    private Usage usage;
+    private volatile Usage usage;
 
     /** 一轮流式回复的用量：输入/输出 token 数 + 本轮耗时（秒，含 HTTP 建流）。
      *  label() 是胶囊展示文本，Main 写入和 Window 切会话恢复共用同一份格式 */
@@ -57,8 +57,6 @@ public class Conversation {
     private boolean loaded;
     /** 单会话消息回读钩子（仓库装载索引时注入，消费一次即清空）；内存新建的会话为 null */
     private Supplier<List<Message>> loader;
-    /** 落盘钩子（仓库持有本对象时注入）：元数据级变更（setUsage）用它即写盘 */
-    private Runnable saver;
 
     /** 装载索引用构造：只有元数据，消息等按需加载（attachLoader 注入回读钩子） */
     public Conversation(String id, String title, long createdAt, long updatedAt) {
@@ -76,29 +74,21 @@ public class Conversation {
     }
 
     /** 注入消息回读钩子（包内：只有仓库需要）；必须在首次触达消息之前调用 */
-    public void attachLoader(Supplier<List<Message>> loader) {
+    void attachLoader(Supplier<List<Message>> loader) {
         this.loader = loader;
     }
 
-    /** 注入落盘钩子（包内：只有仓库需要，仓库持有本对象时立即装上）。
-     *  用量的落盘不走"随下次消息保存"搭车：链末轮的用量（ResponseCompleteEvent）到得
-     *  比消息写晚，等搭车就丢了——setUsage 自己触发保存，写完即盘 */
-    public void attachSaver(Runnable saver) {
-        this.saver = saver;
-    }
-
     /** 消息当前是否已在内存（仓库落盘判断用：未加载的会话磁盘上就是对的，不必重写） */
-    public boolean isLoaded() {
+    boolean isLoaded() {
         return loaded;
     }
 
     /** 只有"确定加载过且为空"才算空；未加载的会话不触发读盘（落盘不变式：空会话从不进主文件） */
-    public boolean isKnownEmpty() {
+    boolean isKnownEmpty() {
         return loaded && messages.isEmpty();
     }
 
     /** 首次触达时把磁盘上的消息读进来；loader 读失败按无消息处理（仓库侧已打日志）。
-     *  synchronized 只保证"读一次"：agent 后台线程和 EDT 可能先后触达同一会话。
      *  loaded 先置位再读是刻意的：若读完再置位，loader 中途抛异常后二次触达会重读、
      *  已 addAll 的一半加上重读的全部 = 重复追加；一次性语义更稳——前提是 loader 实现
      *  自己吞掉所有异常（readSessionMessages 如此，换实现时别破坏这条契约）。 */
@@ -142,7 +132,7 @@ public class Conversation {
         return workspace;
     }
 
-    public void setWorkspace(String workspace) {
+    void setWorkspace(String workspace) {
         this.workspace = workspace;
     }
 
@@ -175,21 +165,17 @@ public class Conversation {
         this.agentMode = agentMode;
     }
 
-    /** 最近一轮用量（EDT 上写入；写完即触发仓库落盘，见 attachSaver 注释） */
     public Usage getUsage() {
         return usage;
     }
 
-    public void setUsage(Usage usage) {
+    void setUsage(Usage usage) {
         this.usage = usage;
-        if (saver != null) {
-            saver.run();
-        }
     }
 
     /** 返回实时消息列表（未加载时先读盘补齐）；请勿在遍历时增删 */
     public List<Message> getMessages() {
-        return ensureLoaded();
+        return List.copyOf(ensureLoaded());
     }
 
     /** 消息是否已全在内存；未加载的会话会先触发读盘 */
@@ -202,7 +188,7 @@ public class Conversation {
         touch();
     }
 
-    public Message addMessage(Message.Role role, String text) {
+    Message addMessage(Message.Role role, String text) {
         List<Message> loadedMessages = ensureLoaded();
         Message message = new Message(role, text, System.currentTimeMillis());
         loadedMessages.add(message);
@@ -214,7 +200,7 @@ public class Conversation {
     }
 
     /** 追加一条工具调用消息（"运行中"占位，结果由 updateToolResult 回填），返回消息记录 */
-    public Message addToolCall(String toolName, String toolArgs, String callId) {
+    Message addToolCall(String toolName, String toolArgs, String callId) {
         Message message = new Message(Message.Role.ROLE_TOOL, "", System.currentTimeMillis(), toolName, toolArgs, Message.ToolStatus.RUNNING, callId);
         ensureLoaded().add(message);
         touch();
@@ -223,7 +209,7 @@ public class Conversation {
 
     /** 追加上下文压缩水位线标记（上下文管理插件在压缩轮结束时落库）：
      *  下一轮请求构建以它为裁剪起点；标记本身不进请求，UI 也不渲染 */
-    public Message addContextMarker() {
+    Message addContextMarker() {
         Message message = new Message(Message.Role.ROLE_CONTEXT_MANAGER, "", System.currentTimeMillis());
         ensureLoaded().add(message);
         touch();
@@ -231,9 +217,13 @@ public class Conversation {
     }
 
     /** 删除最后一条消息（重新生成流程：后端先删旧回答再重新请求），返回被删消息；空会话返回 null */
-    public Message removeLast() {
+    Message removeLast() {
         List<Message> loadedMessages = ensureLoaded();
         if (loadedMessages.isEmpty()) {
+            return null;
+        }
+        Message lastMessage = loadedMessages.get(loadedMessages.size() - 1);
+        if (!Message.Role.ROLE_AI.equals(lastMessage.role())) {
             return null;
         }
         Message removed = loadedMessages.remove(loadedMessages.size() - 1);
@@ -244,7 +234,7 @@ public class Conversation {
     /** 从某次对话状态分叉出新会话：prefix 为分叉点之前（含分叉点那条 AI 回复）的消息，
      *  标题沿用原会话标题加"（分叉）"后缀，工作区沿用源会话（分叉是同一工作区里继续对话），
      *  侧栏里看得出来源 */
-    public static Conversation fork(List<Message> prefix, String sourceTitle, String workspace) {
+    static Conversation fork(List<Message> prefix, String sourceTitle, String workspace) {
         Conversation forked = create();
         for (Message message : prefix) {
             forked.messages.add(message.copy());
@@ -258,7 +248,7 @@ public class Conversation {
      *  bash 后台提交是特例：成功翻 bg-running 等后台回调写终态；池满等提交失败（协议文案
      *  "background task submitted failed" 开头，ToolCall 仍为 COMPLETE）显式翻 error；
      *  前台任务被用户终止（结果带"(已手动终止)"标记）翻 bg-killed 复用"已终止"徽标 */
-    public Message updateToolResult(String targetId, String result, boolean success, String arguments) {
+    Message updateToolResult(String targetId, String result, boolean success, String arguments) {
         for (int i = 0; i < messages.size(); i++) {
             if (Objects.equals(messages.get(i).messageId(), targetId)) {
                 Message target = messages.get(i);
@@ -320,7 +310,7 @@ public class Conversation {
      * markDone 每任务恰好一次（bg 线程 finally 单次），两个分支都不会二次追加。
      * 其余情况返回 null（未知 callId）。返回非 null 时调用方负责注入通知与续轮。
      */
-    public Message updateBackGroundResult(String callId, String output) {
+    Message updateBackGroundResult(String callId, String output) {
         List<Message> loadedMessages = ensureLoaded();
         for (int i = loadedMessages.size() - 1; i >= 0; i--) {
             Message target = loadedMessages.get(i);
@@ -350,7 +340,7 @@ public class Conversation {
      *  bg-killed 终态，返回替换后的新记录；没找到返回 null（重复终止/未知 callId）。
      *  输出不在这里带——终止时读线程还没排干管道，markDone 的完整输出随后经
      *  updateBackGroundResult 的 bg-killed 分支补进结果区 */
-    public Message updateBackGroundKilled(String callId) {
+    Message updateBackGroundKilled(String callId) {
         List<Message> loadedMessages = ensureLoaded();
         for (int i = loadedMessages.size() - 1; i >= 0; i--) {
             Message target = loadedMessages.get(i);
@@ -366,7 +356,7 @@ public class Conversation {
     }
 
     /** 流式结束：正文与独立思考一起替换，返回替换后的新记录；没找到返回 null */
-    public Message updateMessageContent(String target, String text, String thinking) {
+    Message updateMessageContent(String target, String text, String thinking) {
         for (int i = 0; i < messages.size(); i++) {
             if (Objects.equals(messages.get(i).messageId(), target)) {
                 Message updated = messages.get(i).withContent(text, thinking);

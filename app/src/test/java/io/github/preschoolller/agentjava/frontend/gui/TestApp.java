@@ -274,7 +274,7 @@ public final class TestApp implements AgentApp {
     }
 
     @Override
-    public void submit(String sessionId, String clientMsgId, String text) {
+    public void submit(String sessionId, String text) {
         // 测试只验 UI：用例直接调 addAiMessage/openAiCard，这里不模拟整条链
     }
 

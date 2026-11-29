@@ -23,6 +23,8 @@ import org.slf4j.LoggerFactory;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 public class AppCommandsImpl implements AppCommands {
@@ -153,6 +155,11 @@ public class AppCommandsImpl implements AppCommands {
             LOG.warn("The session '{}' does not exist!", sessionId);
             return false;
         }
+        Map<String, SessionStatus> sessionStatus = agentLoop.getSessionStatus(List.of(conversation));
+        if (sessionStatus != null && SessionStatus.RUNNING.equals(sessionStatus.get(sessionId))) {
+            LOG.warn("The session '{}' is still running!", sessionId);
+            return false;
+        }
         StateEvent published = eventPublisher.publish(seq -> {
             repo.remove(sessionId);
             return new SessionRemoved(sessionId, seq);
@@ -188,28 +195,27 @@ public class AppCommandsImpl implements AppCommands {
     }
 
     @Override
-    public void submit(String sessionId, String clientMsgId, String text) {
+    public void submit(String sessionId, String text) {
         Conversation conversation = repo.getConversation(sessionId);
         if (conversation == null) {
             LOG.warn("The session '{}' does not exist!", sessionId);
-            StateEvent published = eventPublisher.publish(seq -> new UserMessageRejected(sessionId, clientMsgId, "session not found", seq));
+            StateEvent published = eventPublisher.publish(seq -> new UserMessageRejected(sessionId, "session not found", seq));
             if (published == null) {
                 LOG.warn("Failed to publish reject session event, session id '{}'!", sessionId);
             }
             return;
         }
-        agentLoop.submit(conversation, text, false);
+        agentLoop.submit(conversation, text);
     }
 
     @Override
     public void regenerate(String sessionId, String fromMessageId) {
-        // 这个 fromMessageId 没必要吧？？？看到了回我
         Conversation conversation = repo.getConversation(sessionId);
         if (conversation == null) {
             LOG.warn("The session '{}' does not exist!", sessionId);
             return;
         }
-        agentLoop.submit(conversation, null, true);
+        agentLoop.regenerate(conversation, fromMessageId);
     }
 
     @Override
@@ -258,8 +264,10 @@ public class AppCommandsImpl implements AppCommands {
 
     @Override
     public boolean setReasoningEffort(String sessionId, ReasoningEffort effort) {
-        ReasoningEffortEnum effortEnum = RecordConverter.toRepoReasoningEffort(effort);
-        if (effortEnum == null) {
+        ReasoningEffortEnum effortEnum = effort == null
+                ? settings.getDefaultReasoningEffort() :
+                RecordConverter.toRepoReasoningEffort(effort);
+        if (effortEnum == null && effort != null) {
             LOG.warn("The reasoning effort '{}' does not exist!", effort);
             return false;
         }
@@ -281,7 +289,9 @@ public class AppCommandsImpl implements AppCommands {
 
     @Override
     public boolean setAgentMode(String sessionId, AgentMode mode) {
-        io.github.preschoolller.agentjava.spi.enums.AgentMode agentMode = RecordConverter.toRepoAgentMode(mode);
+        io.github.preschoolller.agentjava.spi.enums.AgentMode agentMode = mode == null
+                ? settings.getDefaultAgentMode()
+                : RecordConverter.toRepoAgentMode(mode);
         if (agentMode == null) {
             LOG.warn("The agent mode '{}' does not exist!", agentMode);
             return false;

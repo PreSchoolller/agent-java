@@ -25,11 +25,13 @@ public class AppViewImpl implements AppView {
     private final ConversationRepository repo;
     private final EventPublisher eventPublisher;
     private final AgentLoop agentLoop;
+    private final AppSettings appSettings;
 
     public AppViewImpl(ConversationRepository repo, EventPublisher eventPublisher, AgentLoop agentLoop) {
         this.repo = repo;
         this.eventPublisher = eventPublisher;
         this.agentLoop = agentLoop;
+        appSettings = AppSettings.get();
     }
 
     @Override
@@ -83,10 +85,10 @@ public class AppViewImpl implements AppView {
         String modelProfile  = conversation.getModelProfile();
         // effort/mode 是生效值不是存储值：会话没盖过戳时回落全局默认，保持非空（前端按它渲染选中项）
         ReasoningEffort effort = conversation.getReasoningEffort() == null
-                ? AppSettings.get().getDefaultReasoningEffort()
+                ? RecordConverter.toReasoningEffort(appSettings.getDefaultReasoningEffort())
                 : RecordConverter.toReasoningEffort(conversation.getReasoningEffort());
         AgentMode mode = conversation.getAgentMode() == null
-                ? AppSettings.get().getDefaultAgentMode()
+                ? RecordConverter.toAgentMode(appSettings.getDefaultAgentMode())
                 : RecordConverter.toAgentMode(conversation.getAgentMode());
         return new SessionView(id, title, workspace, status, modelName, modelProfile, effort, mode, usageView, messageViews, seq);
     }
