@@ -156,6 +156,15 @@ public class Sidebar extends JPanel {
     /** 当前生效的搜索词（小写、已去空白；占位状态下为空），渲染器高亮时用 */
     private String currentQuery = "";
 
+    /** 搜索用的会话消息快照：id → (updatedAt, 投影)。每次按键都要过滤全表，而
+     *  {@code sessions.messages()} 会重建整份投影（未加载的会话还要读盘、还要拿事件锁），
+     *  逐键逐行调它是侧栏最贵的一条路径。消息任何改动都会 touch 会话的 updatedAt，
+     *  拿它当版本号即可；只在 EDT 上读写，与侧栏其余状态同线程。 */
+    private final Map<String, Corpus> corpus = new HashMap<>();
+
+    private record Corpus(long updatedAt, List<MessageView> messages) {
+    }
+
     /** 侧栏行模型里的工作区分组头（非会话行）：不可选中、右键无菜单；
      *  显示行右侧的"＋"点一下直接在该工作区新建对话。workspace=null=默认工作区组（未绑定的会话） */
     public static final class GroupRow {
@@ -257,6 +266,7 @@ public class Sidebar extends JPanel {
         listModel.clear();
         List<SessionSummary> conversations = new ArrayList<>(sessions.sessions());
         convRenderer.pruneCellLabels(conversations); // 会话删光后专属标签随之回收
+        pruneCorpus(conversations); // 搜索缓存同理，删掉的会话别再占着消息
         Comparator<SessionSummary> pinnedFirst = Comparator
                 .comparingInt((SessionSummary c) -> c.pinned() ? 0 : 1)
                 .thenComparing(Comparator.comparingLong(SessionSummary::updatedAt).reversed());
@@ -384,13 +394,40 @@ public class Sidebar extends JPanel {
         if (conversation.title() != null && conversation.title().toLowerCase().contains(query)) {
             return true;
         }
-        for (MessageView message : sessions.messages(conversation.id())) {
+        for (MessageView message : messagesOf(conversation)) {
             String text = message.text();
             if (text != null && text.toLowerCase().contains(query)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * 搜索用的消息列表：命中缓存则复用，否则重拉一次投影。
+     * 版本号取 {@link SessionSummary#updatedAt()}——消息的任何改动（追加/回填/流式落库）
+     * 都会 touch 会话，改完 updatedAt 必变；用它做键，流式中的会话最多落后一次刷新。
+     */
+    private List<MessageView> messagesOf(SessionSummary conversation) {
+        Corpus cached = corpus.get(conversation.id());
+        if (cached != null && cached.updatedAt() == conversation.updatedAt()) {
+            return cached.messages();
+        }
+        List<MessageView> messages = sessions.messages(conversation.id());
+        corpus.put(conversation.id(), new Corpus(conversation.updatedAt(), messages));
+        return messages;
+    }
+
+    /** 丢弃已不存在会话的搜索缓存（列表最多几十条，整表比对比按行查找便宜） */
+    private void pruneCorpus(List<SessionSummary> conversations) {
+        if (corpus.isEmpty()) {
+            return;
+        }
+        java.util.Set<String> alive = new java.util.HashSet<>();
+        for (SessionSummary conversation : conversations) {
+            alive.add(conversation.id());
+        }
+        corpus.keySet().removeIf(id -> !alive.contains(id));
     }
 
     private void initTopButtons() {
@@ -830,7 +867,7 @@ public class Sidebar extends JPanel {
 
     /** 标题未命中时取第一条命中消息的片段做预览（命中词同样高亮）；内容没命中返回 null */
     private String contentSnippet(SessionSummary conversation, String query) {
-        for (MessageView message : sessions.messages(conversation.id())) {
+        for (MessageView message : messagesOf(conversation)) {
             String text = message.text();
             if (text == null) {
                 continue;

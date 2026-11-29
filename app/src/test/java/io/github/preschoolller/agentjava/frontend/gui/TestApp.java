@@ -49,6 +49,8 @@ public final class TestApp implements AgentApp {
         private ReasoningEffort effort;
         private AgentMode mode;
         private UsageView usage;
+        /** 链级状态（投影里唯一会被前端反向校正的状态）：测试要模拟“别处已经开跑”时置 RUNNING */
+        private SessionStatus status = SessionStatus.IDLE;
 
         public String getId() {
             return id;
@@ -88,6 +90,14 @@ public final class TestApp implements AgentApp {
 
         public void setUsage(UsageView usage) {
             this.usage = usage;
+        }
+
+        public SessionStatus getStatus() {
+            return status;
+        }
+
+        public void setStatus(SessionStatus status) {
+            this.status = status == null ? SessionStatus.IDLE : status;
         }
     }
 
@@ -182,7 +192,7 @@ public final class TestApp implements AgentApp {
         List<SessionSummary> summaries = new ArrayList<>();
         for (Session session : sessions) {
             summaries.add(new SessionSummary(session.getId(), session.getTitle(), session.isPinned(),
-                    session.getWorkspace(), SessionStatus.IDLE, session.getUpdatedAt()));
+                    session.getWorkspace(), session.getStatus(), session.getUpdatedAt()));
         }
         return new Snapshot(seq, List.copyOf(summaries));
     }
@@ -476,7 +486,7 @@ public final class TestApp implements AgentApp {
                     message.thinking(), message.time(), MessageState.CONFIRMED, tool));
         }
         return new SessionView(session.getId(), session.getTitle(), session.getWorkspace(),
-                SessionStatus.IDLE, session.modelName, session.modelProfile,
+                session.getStatus(), session.modelName, session.modelProfile,
                 session.effort, session.mode, session.getUsage(), List.copyOf(messages), 0);
     }
 

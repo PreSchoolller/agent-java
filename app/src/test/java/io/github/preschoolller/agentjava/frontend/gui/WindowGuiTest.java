@@ -1,5 +1,6 @@
 package io.github.preschoolller.agentjava.frontend.gui;
 
+import io.github.preschoolller.agentjava.core.enums.SessionStatus;
 import io.github.preschoolller.agentjava.core.repository.AppSettings;
 import io.github.preschoolller.agentjava.core.repository.ModelMeta;
 import io.github.preschoolller.agentjava.frontend.adapter.Message;
@@ -809,6 +810,9 @@ class WindowGuiTest {
         int sizeBeforePlus = store.getConversations().size();
         edt(() -> WINDOW.getSidebar().newConversationInGroup(null)); // 默认组加号：null 绑定
         Thread.sleep(400);
+        // 已知红（不是本用例的回归）：空会话"改绑复用"需要 core 给 createSession 传"当前空会话 id"，
+        // 现在契约只有 createSession(workspace)，前端没有复用入口、reused 恒 false，只能新建。
+        // 等接口补参后前端把当前空会话传进去，这里自然转绿——见 foragent/组件计划.md·待做。
         assertTrue(store.getConversations().size() == sizeBeforePlus
                 && store.getActive().getWorkspace() == null, "默认组加号：空会话改绑默认不新建");
         edt(() -> WINDOW.getSidebar().newConversationInGroup(wsPath)); // 绑定组加号
@@ -911,6 +915,61 @@ class WindowGuiTest {
         assertTrue(scrollHeight[0] >= 400, "快照全文入卡且滚动区与终态结果同顶帽（实测 " + scrollHeight[0] + "）");
         captureGated("window-22-bg-peek.png",
                 "后台任务「查看输出」：快照展开后结果滚动区给满高度（不被预览帽/卡高下限压扁），内部滚动看全量输出。");
+    }
+
+    /**
+     * 切回"还在生成"的会话：句柄要挂回按投影重建的新卡片、攒下的正文整段重灌、
+     * 生成态按投影恢复。回归的是两处只差一行的坑：
+     * 1) 卡片与句柄是两个 record 实例，判"同一条消息"只能比 messageId（引用相等永远不成立）；
+     * 2) rebind 时 pending 已被上一张卡消费光，不补满的话 flush 以"没有脏数据"提前返回。
+     */
+    @Test
+    @Order(21)
+    void s21_switchBackWhileStreaming() throws Exception {
+        TestApp.Session live = store.newConversation();
+        edt(() -> WINDOW.loadSession(live.getId()));
+        Thread.sleep(300);
+        // 流式消息得先存在于投影里（真实链路由 MessageAppended 落库），卡片的 messageId 与它同一份
+        Message seeded = store.appendMessage(live.getId(), Message.ROLE_AI, "");
+        Window.AiStream[] stream = new Window.AiStream[1];
+        edt(() -> stream[0] = WINDOW.openAiCard(live.getId(), seeded));
+        Thread.sleep(200);
+        edt(() -> stream[0].appendChunk("切走前写下的第一段。"));
+        Thread.sleep(400);
+        assertTrue(uiHasTextPaneContaining("切走前写下的第一段"), "流式正文先上屏");
+
+        // 切走再切回：showSession 按投影重建整片卡片（投影里还没有流式正文）
+        edt(() -> WINDOW.loadSession(c1.getId()));
+        Thread.sleep(300);
+        edt(() -> WINDOW.loadSession(live.getId()));
+        Thread.sleep(400);
+        assertTrue(uiHasTextPaneContaining("切走前写下的第一段"), "切回后句柄把攒下的正文重灌到新卡片");
+
+        // 继续追加：新卡片仍在句柄上（旧实现在这里断，正文停在切走时刻）
+        edt(() -> stream[0].appendChunk("切回后继续写的一段。"));
+        Thread.sleep(400);
+        assertTrue(uiHasTextPaneContaining("切回后继续写的一段"), "切回后的增量仍落到新卡片");
+
+        // 生成态以投影为准：会话在别处开跑（本机没收到 RoundStarted）也要置灰输入区
+        edt(() -> store.getConversation(live.getId()).setStatus(SessionStatus.RUNNING));
+        edt(() -> WINDOW.loadSession(c1.getId()));
+        Thread.sleep(200);
+        edt(() -> WINDOW.loadSession(live.getId()));
+        Thread.sleep(300);
+        assertTrue(uiHasLabelContaining("生成中"), "投影 RUNNING 时状态胶囊按生成中渲染");
+        assertFalse(WINDOW.getInputTextArea().isEnabled(), "生成中输入框置灰");
+
+        // 收尾清场：投影回 IDLE 后重新打开，输入区恢复可用
+        edt(() -> {
+            store.getConversation(live.getId()).setStatus(SessionStatus.IDLE);
+            stream[0].finish();
+        });
+        Thread.sleep(200);
+        edt(() -> WINDOW.loadSession(live.getId()));
+        Thread.sleep(300);
+        assertTrue(WINDOW.getInputTextArea().isEnabled(), "链结束后输入框恢复");
+        edt(() -> WINDOW.loadSession(c1.getId()));
+        Thread.sleep(200);
     }
 
     /**
