@@ -241,6 +241,9 @@ public class Window extends JFrame implements Sidebar.Sessions {
     /** 各会话的输入框草稿：切会话保留各自的未发送文本，也防 A 会话的草稿误发进 B。
      *  输入区 DocumentListener 实时写、showSession 按会话取；内存态不落盘 */
     private final Map<String, String> draftsByConversation = new HashMap<>();
+    /** 空白页（草稿）的目标工作区：null=默认；只在 activeId==null 时有意义。
+     *  "新建对话"只换这块前端状态，不调 core——第一次真正提交时才建会话 */
+    private String draftWorkspace;
     /** 会话内搜索（Ctrl+F）：搜索条 + 消息级匹配。匹配按卡片下标记，定位滚到卡片
      *  （骨架占位就有 bounds，滚动顺带触发窗口化重物化）+ 描边闪烁 */
     private JPanel searchBar;
@@ -474,12 +477,12 @@ public class Window extends JFrame implements Sidebar.Sessions {
                 if (chosen == null) {
                     return; // 取消：什么都不发生
                 }
-                createInWorkspace(chosen);
+                startDraft(chosen);
             }
 
             @Override
             public void onNewConversationInWorkspace(String workspace) {
-                createInWorkspace(workspace); // 组头加号：null=默认工作区组，直接按组绑定建，不弹窗
+                startDraft(workspace); // 组头加号：null=默认工作区组，直接进入该组工作区的空白页
             }
 
             @Override
@@ -496,6 +499,9 @@ public class Window extends JFrame implements Sidebar.Sessions {
         if (app != null) {
             reloadSessions();
         }
+        if (activeId == null && !sessionSummaries.isEmpty()) {
+            activeId = sessionSummaries.get(0).id(); // 启动落到最近一段（空白页只在没有会话时出现）
+        }
         showActiveSession();
         initCloseBehavior();
         applyPersistedBounds();
@@ -503,22 +509,41 @@ public class Window extends JFrame implements Sidebar.Sessions {
         initSearchShortcut();
     }
 
-    /** 新建对话落到会话上：默认工作区不落（默认位置以后可换，没绑过的会话跟着走）。
-     *  顶部按钮（先弹工作区选择）与侧栏组头加号（带组工作区直达）共用这一条收口 */
-    private void createInWorkspace(String workspace) {
+    /**
+     * 进入一段"空白新对话"：顶部按钮（先弹工作区选择）与侧栏组头加号（带组工作区直达）共用这一条收口。
+     *
+     * <p>纯前端状态——会话只在第一次真提交时由 {@link #submitInput} 建，这里不调 core；
+     * 否则点一次加号就多一条空会话（旧实现正是这么堆出来的）。默认工作区不落到会话上
+     * （默认位置以后可换，没绑过的会话跟着走）。
+     *
+     * <p>已经站在这块空白页上（同一工作区）就什么都不做：不切视图、不清输入框。
+     */
+    private void startDraft(String workspace) {
         if (app == null) {
             showNotice(null, "核心未就绪，无法新建对话。");
             return;
         }
         boolean isDefault = workspace == null || workspace.isBlank()
                 || workspace.equals(app.defaultWorkspace());
-        AgentApp.CreateSessionResult result = app.createSession(isDefault ? null : workspace);
-        if (result == null) {
-            showNotice(null, "新建对话失败：工作区不可用。");
+        String target = isDefault ? null : workspace;
+        boolean alreadyDraft = activeId == null;
+        if (alreadyDraft && java.util.Objects.equals(target, draftWorkspace)) {
+            inputTextArea.requestFocusInWindow();
             return;
         }
-        reloadSessions();
-        loadSession(result.sessionId());
+        activeId = null;
+        displayedConvId = null;
+        draftWorkspace = target;
+        if (!alreadyDraft) {
+            // 从真会话切到空白页：这一页是新的，清掉输入框（按会话存的草稿仍挂在原会话上）。
+            // 草稿换工作区则保留已打的字——还是同一段没发出的对话，只是目标目录变了
+            inputTextArea.setText("");
+        }
+        showEmptySession();
+        if (sidebar != null) {
+            sidebar.refresh(); // 清掉上一条会话的高亮
+        }
+        inputTextArea.requestFocusInWindow();
     }
 
     /**
@@ -1389,6 +1414,7 @@ public class Window extends JFrame implements Sidebar.Sessions {
             restoringOptions = false;
         }
         if (session.messages().isEmpty()) {
+            updateEmptyHint(session.workspace());
             GridBagConstraints gbc = rowConstraints(false);
             gbc.fill = GridBagConstraints.NONE;
             gbc.anchor = GridBagConstraints.CENTER;
@@ -1414,10 +1440,32 @@ public class Window extends JFrame implements Sidebar.Sessions {
         inputTextArea.requestFocusInWindow();
     }
 
+    /**
+     * 空态提示：空白页（草稿）与空会话共用这一行。工作区不是默认值时标出目录名——
+     * 草稿的工作区从选择到首次提交之间没有别的可见处（侧栏分组要等会话建出来才有）。
+     */
+    private void updateEmptyHint(String workspace) {
+        if (workspace == null || workspace.isBlank()) {
+            emptyHint.setText("在下方输入，或从左侧选一段历史对话");
+            emptyHint.setToolTipText(null);
+            return;
+        }
+        String name;
+        try {
+            java.nio.file.Path fileName = java.nio.file.Path.of(workspace).getFileName();
+            name = fileName == null ? workspace : fileName.toString();
+        } catch (RuntimeException malformed) {
+            name = workspace; // 历史文件里手工改坏的路径：原样显示，不因提示行炸掉整页
+        }
+        emptyHint.setText("在下方输入开始对话 · 工作区：" + name);
+        emptyHint.setToolTipText(workspace);
+    }
+
     /** 无会话（内核未就绪或仓库为空）：清空消息区并给提示 */
     public void showEmptySession() {
         activeId = null;
         displayedConvId = null;
+        updateEmptyHint(draftWorkspace);
         messageCards.clear();
         waterfallPanel.removeAll();
         waterfallRowCount = 0;
@@ -1445,6 +1493,7 @@ public class Window extends JFrame implements Sidebar.Sessions {
             return;
         }
         activeId = sessionId;
+        draftWorkspace = null; // 打开真会话即离开草稿态
         SessionView view = app == null ? null : app.session(sessionId);
         if (view == null) {
             showEmptySession();
@@ -1468,21 +1517,22 @@ public class Window extends JFrame implements Sidebar.Sessions {
     /** 列表或当前会话被外部改动：刷新侧栏；当前会话已不存在时落到第一个 */
     public void refreshSessions() {
         reloadSessions();
-        boolean gone = activeId == null || sessionSummaries.stream()
-                .noneMatch(summary -> summary.id().equals(activeId));
+        if (activeId == null) {
+            // 空白页（草稿/一个会话都没有）：别的会话增删改不该把这块页顶掉
+            return;
+        }
+        boolean gone = sessionSummaries.stream().noneMatch(summary -> summary.id().equals(activeId));
         if (gone) {
             String next = sessionSummaries.isEmpty() ? null : sessionSummaries.get(0).id();
             loadSession(next);
         }
     }
 
+    /** 按当前 activeId 显示；null = 空白页（草稿或没有会话），保持空白即可 */
     private void showActiveSession() {
-        if (app == null) {
+        if (app == null || activeId == null) {
             showEmptySession();
             return;
-        }
-        if (activeId == null && !sessionSummaries.isEmpty()) {
-            activeId = sessionSummaries.get(0).id();
         }
         loadSession(activeId);
     }
@@ -2809,14 +2859,27 @@ public class Window extends JFrame implements Sidebar.Sessions {
         if (text.isEmpty() || isGenerating(displayedConvId)) {
             return;
         }
-        if (activeId == null) {
+        if (app == null) {
             showNotice(null, "核心未就绪，消息未发送。");
             return;
         }
-        inputTextArea.setText("");
-        if (inputHandler != null) {
-            inputHandler.accept(activeId, text);
+        if (inputHandler == null) {
+            showNotice(null, "发送通道未接线，消息未发送。");
+            return;
         }
+        String sessionId = activeId;
+        if (sessionId == null) {
+            // 空白页 = 纯前端草稿：到这一刻才建会话（失败时保留输入，改完工作区能直接重发）
+            AgentApp.CreateSessionResult created = app.createSession(draftWorkspace);
+            if (created == null) {
+                showNotice(null, "新建对话失败：工作区不可用。");
+                return;
+            }
+            sessionId = created.sessionId();
+            loadSession(sessionId); // 建完立刻切过去，草稿态随之收掉
+        }
+        inputTextArea.setText("");
+        inputHandler.accept(sessionId, text);
     }
 
     /**
