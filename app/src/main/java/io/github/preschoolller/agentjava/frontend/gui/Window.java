@@ -1,5 +1,6 @@
 package io.github.preschoolller.agentjava.frontend.gui;
 
+import io.github.preschoolller.agentjava.core.enums.SessionStatus;
 import io.github.preschoolller.agentjava.core.interfaces.AgentApp;
 import io.github.preschoolller.agentjava.core.records.MessageView;
 import io.github.preschoolller.agentjava.core.records.ModelView;
@@ -1366,6 +1367,15 @@ public class Window extends JFrame implements Sidebar.Sessions {
         }
         activeId = session.id();
         displayedConvId = session.id();
+        // 生成态对齐投影：会话可能在别处已经开跑（插件注入、或事件缺口吞掉了 RoundStarted），
+        // 只信本机集合会把输入区错当空闲。RUNNING 是链级状态（持锁即 RUNNING，收尾前才释放），
+        // 所以“IDLE 就清”也是安全的：链尾的 RoundFinished 一定排在这次读投影之前。
+        // 审批徽标投影里没有这个维度，仍由 liveStreams 定。
+        if (SessionStatus.RUNNING == session.status()) {
+            generatingConversations.add(session.id());
+        } else {
+            generatingConversations.remove(session.id());
+        }
         messageCards.clear();
         waterfallPanel.removeAll();
         waterfallRowCount = 0;
@@ -1568,7 +1578,8 @@ public class Window extends JFrame implements Sidebar.Sessions {
                 continue;
             }
             for (MessageCard card : messageCards) {
-                if (card.message == stream.message()) {
+                // 只能比 messageId：卡片是按投影重建的，每次都是新实例，引用相等永远不成立
+                if (sameMessage(card.message, stream.message())) {
                     stream.rebind(card);
                     break;
                 }
@@ -1576,6 +1587,10 @@ public class Window extends JFrame implements Sidebar.Sessions {
         }
     }
 
+    /** “同一条消息”判据：句柄与卡片各自持有不同的 record 实例，唯一稳定的是 messageId */
+    private static boolean sameMessage(Message a, Message b) {
+        return a != null && b != null && a.messageId() != null && a.messageId().equals(b.messageId());
+    }
 
     /** 把一条消息的卡片骨架插到瀑布流末尾：用户卡片定宽靠右、AI 卡片通栏，返回卡片记录。
      * 内容组件不在这里建（窗口化），由 updateMaterialization 决定哪些卡片 fillCard */
@@ -2631,7 +2646,13 @@ public class Window extends JFrame implements Sidebar.Sessions {
         @Override
         public void rebind(MessageCard newCard) {
             this.card = newCard;
-            flush(); // 把切走期间攒的正文/思考增量一次性画上（思考整段重灌进新卡片的思考区）
+            // 新卡片是按投影画的，只含已落盘的那截正文；句柄里攒的增量要整段重灌。
+            // pending 多半已被上一张卡消费光，不显式补满的话 flush 会以“没有脏数据”提前返回，
+            // 表现就是切回生成中的会话后正文停在快照时刻不动。
+            pending.setLength(0);
+            pending.append(full);
+            thinkingDirty = true;
+            flush();
         }
 
         @Override

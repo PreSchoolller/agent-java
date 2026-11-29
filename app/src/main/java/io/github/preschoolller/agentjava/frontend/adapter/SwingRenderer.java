@@ -1,6 +1,7 @@
 package io.github.preschoolller.agentjava.frontend.adapter;
 
 import io.github.preschoolller.agentjava.core.enums.ToolState;
+import io.github.preschoolller.agentjava.core.events.ConfigChanged;
 import io.github.preschoolller.agentjava.core.events.GapDetected;
 import io.github.preschoolller.agentjava.core.events.HostRequestClosed;
 import io.github.preschoolller.agentjava.core.events.HostRequestOpened;
@@ -20,11 +21,14 @@ import io.github.preschoolller.agentjava.core.events.SessionRenamed;
 import io.github.preschoolller.agentjava.core.events.StateEvent;
 import io.github.preschoolller.agentjava.core.events.ToolArgsDelta;
 import io.github.preschoolller.agentjava.core.events.ToolStateChanged;
+import io.github.preschoolller.agentjava.core.events.UserMessageConfirmed;
 import io.github.preschoolller.agentjava.core.events.UserMessageRejected;
 import io.github.preschoolller.agentjava.core.interfaces.AgentApp;
 import io.github.preschoolller.agentjava.core.interfaces.EventListener;
 import io.github.preschoolller.agentjava.core.interfaces.HostRequests;
 import io.github.preschoolller.agentjava.frontend.gui.Window;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import javax.swing.SwingUtilities;
 import java.util.Map;
@@ -37,11 +41,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>不认识 core 的任何实现类，也不写会话仓库——需要落库的内容由 core 写完，
  * 再以事件或投影送达。所有 Window 调用统一切 EDT。
  *
- * <p>当前覆盖：消息上屏与增量、工具卡、审批、生成态、用量、通知、错误。
- * 会话侧栏（创建/切换/重命名/删除/置顶/分叉）仍走 Window 自己的会话列表，
- * 等 core 的 {@code snapshot()/session()} 接进侧栏后再切换数据源。
+ * <p>覆盖：消息上屏与增量、工具卡、审批、生成态、用量、通知、错误、侧栏刷新
+ * （会话列表与历史都由 {@code snapshot()/session()} 供数，本类只负责在事件到达时喊刷新）。
  */
 public final class SwingRenderer implements EventListener {
+
+    private static final Logger LOG = LoggerFactory.getLogger(SwingRenderer.class);
 
     private final Window window;
     /** 审批回填用；null = 内核实现尚未就绪，整个前端只读 */
@@ -94,7 +99,10 @@ public final class SwingRenderer implements EventListener {
             later(() -> window.setConversationGenerating(started.sessionId(), true));
         } else if (event instanceof RoundFinished finished) {
             later(() -> {
-                if (finished.usage() != null) {
+                // 用量是会话级的：后台会话收轮不得盖掉显示中会话的胶囊（切回会话由投影恢复）
+                if (finished.usage() != null
+                        && finished.sessionId() != null
+                        && finished.sessionId().equals(window.getActiveSessionId())) {
                     window.setUsageInfo(ViewAdapter.usageLabel(finished.usage()));
                 }
                 if (finished.chainEnded()) {
@@ -112,16 +120,32 @@ public final class SwingRenderer implements EventListener {
             later(() -> window.showNotice(rejected.sessionId(), "消息未发送：" + rejected.reason()));
         } else if (event instanceof Notice notice) {
             later(() -> notice(notice));
-        } else if (event instanceof SessionCreated || event instanceof SessionRemoved
-                || event instanceof SessionRenamed || event instanceof SessionPinned) {
+        } else if (event instanceof SessionRemoved removed) {
+            forgetSession(removed.sessionId()); // 句柄随会话一起回收，别留在 map 里长草
+            later(window::refreshSessions);
+        } else if (event instanceof SessionCreated || event instanceof SessionRenamed
+                || event instanceof SessionPinned) {
             later(window::refreshSessions);
         } else if (event instanceof GapDetected gap) {
             // 事件缺口：当前只提示。接侧栏/历史快照时在这里补一次 session()/snapshot() 全量拉取
             later(() -> window.showNotice(null,
                     "事件流缺口（since=" + gap.sinceSeq() + "，最早=" + gap.earliestSeq() + "），请重新打开会话"));
+        } else if (event instanceof ConfigChanged || event instanceof UserMessageConfirmed) {
+            // 明确不接：配置面板保存即有回执（不必重拉），用户卡片由 MessageAppended 建。
+            // 显式列出，让下面那条兜底日志只为“新加事件忘了接”响起
+        } else {
+            // StateEvent 是 sealed，但 release 17 还没有穷举 switch（21 才有），漏接编译器不报
+            LOG.warn("未处理的状态事件：{}", event.getClass().getSimpleName());
         }
-        // SessionCreated/Removed/Renamed/Pinned、ConfigChanged、UserMessageConfirmed：
-        // 侧栏与配置面板尚未接 core，先不进 UI；接的时候在这里加，不要绕过 AgentApp 直接读仓库
+    }
+
+    /** 会话被删：把该会话的流句柄/工具卡/审批索引一并丢掉（键都是 sessionId/messageId 拼的） */
+    private void forgetSession(String sessionId) {
+        String prefix = sessionId + "/";
+        aiStreams.keySet().removeIf(key -> key.startsWith(prefix));
+        toolCards.keySet().removeIf(key -> key.startsWith(prefix));
+        callIds.keySet().removeIf(key -> key.startsWith(prefix));
+        approvals.values().removeIf(key -> key.startsWith(prefix));
     }
 
     // ---------- 消息 ----------
@@ -241,7 +265,11 @@ public final class SwingRenderer implements EventListener {
     // ---------- 通知 ----------
 
     private void notice(Notice notice) {
-        String text = notice.level() == NoticeLevel.ERROR ? "Error: " + notice.text() : notice.text();
+        // 核心的错误通知有的已自带 "Error: " 前缀（AgentLoop 的两条流式错误），别再叠一层
+        String text = notice.text() == null ? "" : notice.text();
+        if (notice.level() == NoticeLevel.ERROR && !text.regionMatches(true, 0, "Error", 0, 5)) {
+            text = "Error: " + text;
+        }
         window.showNotice(notice.sessionId(), text);
     }
 
