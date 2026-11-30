@@ -45,6 +45,10 @@ public class Conversation {
      *  为什么放会话上而不是全局变量：后台会话 A 的轮次不该静默丢，也不该盖掉显示中会话 B 的胶囊 */
     private volatile Usage usage;
 
+    public void setUpdatedAt(long l) {
+        updatedAt = l;
+    }
+
     /** 一轮流式回复的用量：输入/输出 token 数 + 本轮耗时（秒，含 HTTP 建流）。
      *  label() 是胶囊展示文本，Main 写入和 Window 切会话恢复共用同一份格式 */
     public record Usage(long inputTokens, long outputTokens, double elapsedSeconds) {
@@ -125,7 +129,6 @@ public class Conversation {
 
     public void setPinned(boolean pinned) {
         this.pinned = pinned;
-        touch();
     }
 
     public String getWorkspace() {
@@ -144,7 +147,7 @@ public class Conversation {
         return modelProfile;
     }
 
-    /** 记录本会话使用的模型（发送/重新生成时盖戳）；不 touch——元数据记忆不改变侧栏排序，
+    /** 记录本会话使用的模型（发送/重新生成时盖戳）
      *  落盘跟着同一会话随后的消息写一起走 */
     public void setModelOption(String profileName, String modelName) {
         this.modelProfile = profileName;
@@ -185,14 +188,12 @@ public class Conversation {
 
     public void setTitle(String title) {
         this.title = title;
-        touch();
     }
 
     Message addMessage(Message.Role role, String text) {
         List<Message> loadedMessages = ensureLoaded();
         Message message = new Message(role, text, System.currentTimeMillis());
         loadedMessages.add(message);
-        touch();
         if (Message.Role.ROLE_USER.equals(role) && loadedMessages.size() == 1) {
             title = abbreviate(text, 20);
         }
@@ -203,7 +204,6 @@ public class Conversation {
     Message addToolCall(String toolName, String toolArgs, String callId) {
         Message message = new Message(Message.Role.ROLE_TOOL, "", System.currentTimeMillis(), toolName, toolArgs, Message.ToolStatus.RUNNING, callId);
         ensureLoaded().add(message);
-        touch();
         return message;
     }
 
@@ -212,7 +212,6 @@ public class Conversation {
     Message addContextMarker() {
         Message message = new Message(Message.Role.ROLE_CONTEXT_MANAGER, "", System.currentTimeMillis());
         ensureLoaded().add(message);
-        touch();
         return message;
     }
 
@@ -227,7 +226,6 @@ public class Conversation {
             return null;
         }
         Message removed = loadedMessages.remove(loadedMessages.size() - 1);
-        touch();
         return removed;
     }
 
@@ -262,7 +260,6 @@ public class Conversation {
                 }
                 Message updated = target.withText(result).withArgs(arguments).withStatus(status);
                 messages.set(i, updated);
-                touch();
                 return updated;
             }
         }
@@ -322,14 +319,12 @@ public class Conversation {
                         + (output == null || output.isBlank() ? "(无输出)" : output.strip());
                 Message updated = target.withText(target.text() + "\n" + section).withStatus(Message.ToolStatus.STATUS_BG_DONE);
                 loadedMessages.set(i, updated);
-                touch();
                 return updated;
             }
             if (Message.ToolStatus.STATUS_BG_KILLED.equals(target.toolStatus())) {
                 Message updated = output == null || output.isBlank() ? target
                         : target.withText(target.text() + "\n" + output.strip()).withStatus(Message.ToolStatus.STATUS_BG_KILLED);
                 loadedMessages.set(i, updated);
-                touch();
                 return updated;
             }
         }
@@ -348,7 +343,6 @@ public class Conversation {
                     && Message.ToolStatus.STATUS_BG_RUNNING.equals(target.toolStatus())) {
                 Message updated = target.withText(target.text() + "\n—— 已手动终止 ——").withStatus(Message.ToolStatus.STATUS_BG_KILLED);
                 loadedMessages.set(i, updated);
-                touch();
                 return updated;
             }
         }
@@ -361,15 +355,10 @@ public class Conversation {
             if (Objects.equals(messages.get(i).messageId(), target)) {
                 Message updated = messages.get(i).withContent(text, thinking);
                 messages.set(i, updated);
-                touch();
                 return updated;
             }
         }
         return null;
-    }
-
-    private void touch() {
-        updatedAt = System.currentTimeMillis();
     }
 
     private static String abbreviate(String text, int max) {
