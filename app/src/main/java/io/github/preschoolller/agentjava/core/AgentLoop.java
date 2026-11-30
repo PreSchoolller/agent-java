@@ -7,6 +7,7 @@ import io.github.preschoolller.agentjava.core.enums.MessageState;
 import io.github.preschoolller.agentjava.core.enums.Role;
 import io.github.preschoolller.agentjava.core.enums.SessionStatus;
 import io.github.preschoolller.agentjava.core.enums.ToolState;
+import io.github.preschoolller.agentjava.core.events.CloseReason;
 import io.github.preschoolller.agentjava.core.events.MessageAppended;
 import io.github.preschoolller.agentjava.core.events.MessageCompleted;
 import io.github.preschoolller.agentjava.core.events.MessageDelta;
@@ -80,6 +81,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public class AgentLoop {
 
+    public static final int TOOL_APPROVAL_REQUEST_MILLIS = 60_000;
     /**
      * 会话级 agent 循环锁（id → 本轮链的取消令牌）：不同会话各自并行，同一会话同一时刻最多一轮。
      * UI 的生成态置灰是第一道，这里是后端兜底；令牌随工具续轮传递，整条链结束才移除条目。
@@ -591,9 +593,8 @@ public class AgentLoop {
             return false; // 没有卡片可挂 / 已经叫停：宁可拦下也不静默执行
         }
         CompletableFuture<Boolean> decision = new CompletableFuture<>();
-        try {
-            long deadlineEpochMs = System.currentTimeMillis() + 60_000;
-            handle.requestApproval(decision, deadlineEpochMs);
+        long deadlineEpochMs = System.currentTimeMillis() + TOOL_APPROVAL_REQUEST_MILLIS;
+        try (HostRequestRegistry.Lease lease = handle.requestApproval(decision, deadlineEpochMs)) {
             while (!cancelled.get()) {
                 try {
                     return Boolean.TRUE.equals(decision.get(200, TimeUnit.MILLISECONDS));
@@ -602,6 +603,7 @@ public class AgentLoop {
                     if (System.currentTimeMillis() > deadlineEpochMs) {
                         LOG.warn("超过60秒未处理，自动拒绝");
                         decision.cancel(true);
+                        lease.setCloseReason(CloseReason.TIMEOUT);
                         return false;
                     }
                 } catch (CancellationException rejected) {
@@ -614,6 +616,7 @@ public class AgentLoop {
             }
             LOG.info("审批自动拒绝：用户点了停止");
             decision.cancel(true); // 用户点了停止：终结等待，provider 会把这次调用按未放行收尾
+            lease.setCloseReason(CloseReason.CANCELLED);
             return false;
         } catch (InterruptedException e) {
             LOG.info("审批自动拒绝：等待线程被中断");
@@ -886,7 +889,7 @@ public class AgentLoop {
             eventPublisher.publish(seq -> new MessageCompleted(conId, message.messageId(), seq));
         }
 
-        public String requestApproval(CompletableFuture<Boolean> decision, long deadlineEpochMs) {
+        public HostRequestRegistry.Lease requestApproval(CompletableFuture<Boolean> decision, long deadlineEpochMs) {
             return hostRequestRegistry.makeRequest(
                     answer -> processAnswer(decision, answer),
                     id -> getRequest(id, deadlineEpochMs));
