@@ -1,4 +1,4 @@
-package io.github.preschoolller.agentjava.backend.provider.common;
+package io.github.preschoolller.agentjava.backend.common;
 
 /**
  * 后台任务，与前端的交互接口

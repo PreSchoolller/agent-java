@@ -1,4 +1,4 @@
-package io.github.preschoolller.agentjava.backend.provider.common;
+package io.github.preschoolller.agentjava.backend.common;
 
 import org.jetbrains.annotations.NotNull;
 

@@ -1,4 +1,4 @@
-package io.github.preschoolller.agentjava.backend.provider.common;
+package io.github.preschoolller.agentjava.backend.provider;
 
 import com.openai.models.responses.ResponseAudioDeltaEvent;
 import com.openai.models.responses.ResponseAudioDoneEvent;

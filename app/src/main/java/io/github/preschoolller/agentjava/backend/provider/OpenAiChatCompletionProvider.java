@@ -25,7 +25,7 @@ import io.github.preschoolller.agentjava.spi.provider.PromptParams;
 import io.github.preschoolller.agentjava.spi.provider.records.ProviderBlockingTextResponse;
 import io.github.preschoolller.agentjava.spi.provider.records.ProviderStreamingResponse;
 import io.github.preschoolller.agentjava.spi.enums.ReasoningEffortEnum;
-import io.github.preschoolller.agentjava.backend.provider.common.ThreadPoolFactory;
+import io.github.preschoolller.agentjava.backend.common.ThreadPoolFactory;
 import io.github.preschoolller.agentjava.spi.provider.event.BaseEvent;
 import io.github.preschoolller.agentjava.spi.provider.event.ErrorMessageEvent;
 import io.github.preschoolller.agentjava.spi.provider.event.FunctionToolCallDeltaEvent;
