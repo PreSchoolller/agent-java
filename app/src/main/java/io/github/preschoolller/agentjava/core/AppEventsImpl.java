@@ -47,21 +47,17 @@ public class AppEventsImpl implements AppEvents, EventPublisher, Runnable {
         if (sinceSeq + 1 < earliestSeq) {
             // GapDetected 不走统一广播 seq 没意义，传 -1
             listener.onEvent(new GapDetected(sinceSeq, earliestSeq, -1));
-        } else {
-            for (StateEvent event : storage) {
-                if (event.seq() > sinceSeq) {
-                    listener.onEvent(event);
-                }
-                veryLastSeq = event.seq();
+        }
+        for (StateEvent event : storage) {
+            if (event.seq() > sinceSeq) {
+                listener.onEvent(event);
             }
+            veryLastSeq = event.seq();
         }
         long finalVeryLastSeq = veryLastSeq;
-        read(boundary -> {
-            synchronized (keepUpLock) {
-                keepUpAndAdd(finalVeryLastSeq, listener);
-            }
-            return null;
-        });
+        synchronized (keepUpLock) {
+            keepUpAndAdd(finalVeryLastSeq, listener);
+        }
         return () -> listeners.remove(listener);
     }
 
