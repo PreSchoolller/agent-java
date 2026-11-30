@@ -365,8 +365,13 @@ public class ConversationRepository implements Closeable {
         if (changed == null) {
             return;
         }
+        touch(changed);
         metaDirty = true;
         pendingToBeSaved.add(changed.getId());
+    }
+
+    private void touch(Conversation changed) {
+        changed.setUpdatedAt(System.currentTimeMillis());
     }
 
     void requestFlush() {
