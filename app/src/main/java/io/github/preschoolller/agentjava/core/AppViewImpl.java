@@ -65,7 +65,6 @@ public class AppViewImpl implements AppView {
             if (conversation == null) {
                 return null;
             }
-            conversation.getMessages();   // 触发懒加载，仍在临界区内
             Map<String, SessionStatus> statusMap = agentLoop.getSessionStatus(List.of(conversation));
             return buildSessionView(conversation, statusMap, seq);
         });
