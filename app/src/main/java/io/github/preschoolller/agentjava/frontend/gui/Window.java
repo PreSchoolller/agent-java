@@ -990,6 +990,9 @@ public class Window extends JFrame implements Sidebar.Sessions {
         if (!conversationId.equals(displayedConvId)) {
             return;
         }
+        if (cardFor(message.messageId()) != null) {
+            return; // 重复的 MessageAppended：这张卡已经在瀑布流里了
+        }
         insertMessageCard(message);
         updateMaterialization();
         scrollToBottom();
@@ -1006,6 +1009,14 @@ public class Window extends JFrame implements Sidebar.Sessions {
 
     /** 渲染一条 AI 消息：只建卡与流句柄，不写仓库。须在 EDT 上调用。 */
     public AiStream openAiCard(String conversationId, Message message) {
+        MessageCard existing = cardFor(message.messageId());
+        if (existing != null) {
+            // 投影先建过这张卡（重复的 MessageAppended / 切回正在生成的会话）：复用，别建第二张；
+            // 仍然给一个流句柄，后续增量才有地方落
+            AiStreamImpl reused = new AiStreamImpl(conversationId, message, existing);
+            liveStreams.add(reused);
+            return reused;
+        }
         MessageCard card = conversationId.equals(displayedConvId) ? insertMessageCard(message) : null;
         if (card != null) {
             updateMaterialization(); // 流式卡片是最后一张，窗口化时保证它已物化
@@ -1059,10 +1070,13 @@ public class Window extends JFrame implements Sidebar.Sessions {
 
     /** 渲染一条工具消息：只建卡与句柄，不写仓库。须在 EDT 上调用。 */
     public ToolCallHandle openToolCard(String conversationId, Message message) {
-        MessageCard card = conversationId.equals(displayedConvId) ? insertMessageCard(message) : null;
-        if (card != null) {
-            updateMaterialization(); // 新卡片在末尾，窗口化时补物化
-            scrollToBottom();
+        MessageCard card = cardFor(message.messageId());
+        if (card == null) {
+            card = conversationId.equals(displayedConvId) ? insertMessageCard(message) : null;
+            if (card != null) {
+                updateMaterialization(); // 新卡片在末尾，窗口化时补物化
+                scrollToBottom();
+            }
         }
         ToolCallImpl handle = new ToolCallImpl(conversationId, message, card);
         liveStreams.add(handle);
@@ -1531,6 +1545,20 @@ public class Window extends JFrame implements Sidebar.Sessions {
         }
     }
 
+    /**
+     * 事件流缺口后的重同步：丢掉的增量补不回来，只能按当前投影整体重建。
+     * 侧栏重拉快照，主区重载当前会话（{@code showSession} 重建卡片，{@code rebindLiveStreams}
+     * 把还在跑的流重新挂上）；空白页（草稿）不跳转——那里没有要对齐的状态。
+     */
+    public void resyncFromSnapshot() {
+        reloadSessions();
+        if (activeId == null) {
+            return;
+        }
+        boolean alive = sessionSummaries.stream().anyMatch(summary -> summary.id().equals(activeId));
+        loadSession(alive ? activeId : (sessionSummaries.isEmpty() ? null : sessionSummaries.get(0).id()));
+    }
+
     /** 按当前 activeId 显示；null = 空白页（草稿或没有会话），保持空白即可 */
     private void showActiveSession() {
         if (app == null || activeId == null) {
@@ -1673,6 +1701,22 @@ public class Window extends JFrame implements Sidebar.Sessions {
     /** “同一条消息”判据：句柄与卡片各自持有不同的 record 实例，唯一稳定的是 messageId */
     private static boolean sameMessage(Message a, Message b) {
         return a != null && b != null && a.messageId() != null && a.messageId().equals(b.messageId());
+    }
+
+    /**
+     * 按 messageId 找已上屏的卡片：重复的 {@code MessageAppended}（投影先到、事件后到）会在这里命中，
+     * 建卡入口据此复用而不是再插一张。只在 EDT 上调用。
+     */
+    private MessageCard cardFor(String messageId) {
+        if (messageId == null) {
+            return null;
+        }
+        for (MessageCard card : messageCards) {
+            if (card.message != null && messageId.equals(card.message.messageId())) {
+                return card;
+            }
+        }
+        return null;
     }
 
     /** 把一条消息的卡片骨架插到瀑布流末尾：用户卡片定宽靠右、AI 卡片通栏，返回卡片记录。
