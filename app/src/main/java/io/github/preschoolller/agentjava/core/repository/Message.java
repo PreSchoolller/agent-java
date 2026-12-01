@@ -31,17 +31,18 @@ public record Message(@JsonProperty("role") Role role,
                       @JsonProperty("status") ToolStatus toolStatus,
                       @JsonProperty("callId") String callId,
                       @JsonProperty("thinking") String thinking,
-                      @JsonProperty("message_id") String messageId) {
+                      @JsonProperty("message_id") String messageId,
+                      @JsonProperty("state") State state) {
 
     /** 聊天消息（user/ai）用这个构造，工具字段与思考为 null */
     public Message(Role role, String text, long time) {
-        this(role, text, time, null, null, null, null, null, UUID.randomUUID().toString());
+        this(role, text, time, null, null, null, null, null, UUID.randomUUID().toString(), State.PENDING);
     }
 
     /** 工具调用消息构造：思考恒为 null（保留既有调用点的形状） */
     public Message(Role role, String text, long time, String toolName, String toolArgs,
                    ToolStatus toolStatus, String callId) {
-        this(role, text, time, toolName, toolArgs, toolStatus, callId, null, UUID.randomUUID().toString());
+        this(role, text, time, toolName, toolArgs, toolStatus, callId, null, UUID.randomUUID().toString(), State.PENDING);
     }
 
     @JsonIgnore
@@ -62,29 +63,33 @@ public record Message(@JsonProperty("role") Role role,
 
     /** 原样复制（分叉复制前缀用） */
     public Message copy() {
-        return new Message(role, text, time, toolName, toolArgs, toolStatus, callId, thinking, messageId);
+        return new Message(role, text, time, toolName, toolArgs, toolStatus, callId, thinking, messageId, state);
     }
 
     /** 换正文保持其余字段含 thinking（只换正文的落库用） */
     Message withText(String newText) {
-        return new Message(role, newText, time, toolName, toolArgs, toolStatus, callId, thinking, messageId);
+        return new Message(role, newText, time, toolName, toolArgs, toolStatus, callId, thinking, messageId, state);
     }
 
     /** 正文与思考一起换（流式 finish 落库用） */
     Message withContent(String newText, String newThinking) {
-        return new Message(role, newText, time, toolName, toolArgs, toolStatus, callId, newThinking, messageId);
+        return new Message(role, newText, time, toolName, toolArgs, toolStatus, callId, newThinking, messageId, state);
     }
 
     public Message withStatus(ToolStatus status) {
-        return new Message(role, text, time, toolName, toolArgs, status, callId, thinking, messageId);
+        return new Message(role, text, time, toolName, toolArgs, status, callId, thinking, messageId, state);
     }
 
     public Message withArgs(String args) {
-        return new Message(role, text, time, toolName, args, toolStatus, callId, thinking, messageId);
+        return new Message(role, text, time, toolName, args, toolStatus, callId, thinking, messageId, state);
     }
 
     public Message withMessageId(String id) {
-        return new Message(role, text, time, toolName, toolArgs, toolStatus, callId, thinking, id);
+        return new Message(role, text, time, toolName, toolArgs, toolStatus, callId, thinking, id, state);
+    }
+
+    public Message withState(State newState) {
+        return new Message(role, text, time, toolName, toolArgs, toolStatus, callId, thinking, messageId, newState);
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -154,6 +159,41 @@ public record Message(@JsonProperty("role") Role role,
         @Override
         public String toString() {
             return status;
+        }
+    }
+
+    /**
+     * 消息流式状态，读盘出来的状态只能为 DONE/FAILED，PENDING翻转为FAILED
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public enum State {
+        DONE("done"),// 正常结束，预期此状态 Message 不可修改
+        FAILED("failed"),// 非正常结束（输出中应用关闭）
+        PENDING("pending"),// 读盘将此状态反转为Failed
+        ;
+
+        @JsonValue
+        private final String state;
+
+        private static final Map<String, State> BY_STATE = Arrays.stream(values())
+                .collect(Collectors.toUnmodifiableMap(State::getState, Function.identity()));
+
+        State(String state) {
+            this.state = state;
+        }
+
+        public String getState() {
+            return state;
+        }
+
+        @JsonCreator
+        public static State getByState(String state) {
+            return BY_STATE.get(state);
+        }
+
+        @Override
+        public String toString() {
+            return state;
         }
     }
 }

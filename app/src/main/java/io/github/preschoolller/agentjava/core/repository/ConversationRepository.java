@@ -224,12 +224,12 @@ public class ConversationRepository implements Closeable {
     /**
      * 流式输出结束的落库：正文与独立思考一起写回，返回替换后的新记录
      */
-    public synchronized Message updateMessageContent(String id, String target, String text, String thinking) {
+    public synchronized Message updateMessageContent(String id, String target, String text, String thinking, boolean streamDone) {
         Conversation conversation = findById(id);
         if (conversation == null) {
             return null;
         }
-        Message updated = conversation.updateMessageContent(target, text, thinking);
+        Message updated = conversation.updateMessageContent(target, text, thinking, streamDone);
         if (updated != null) {
             requestSave(conversation);
         }
@@ -259,7 +259,7 @@ public class ConversationRepository implements Closeable {
         if (conversation == null) {
             return null;
         }
-        Message updated = conversation.updateToolResult(target, result, success, arguments);
+        Message updated = conversation.updateToolResult(target, result, success, arguments, true);
         if (updated != null) {
             requestSave(conversation);
         }
@@ -538,6 +538,11 @@ public class ConversationRepository implements Closeable {
                 item = item.withStatus(item.toolName() == null ? null : status);
                 if (item.messageId() == null) {
                     item = item.withMessageId(UUID.randomUUID().toString());
+                }
+                if (item.state() == null) {
+                    item = item.withState(Message.State.DONE);
+                } else if (item.state() == Message.State.PENDING) {
+                    item = item.withState(Message.State.FAILED);
                 }
                 messages.add(item);
             }
