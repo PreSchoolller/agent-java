@@ -75,6 +75,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -216,9 +217,14 @@ public class AgentLoop {
             eventPublisher.publish(seq -> new Notice(conversation.getId(), NoticeLevel.ERROR, throwable.getMessage(), seq));
             return;
         }
-        // 链配置在此冻结；每轮消息快照在 loop 内取，后台结果补偿续链在 loop 尾部另起
-        eventPublisher.publish(seq -> new RoundStarted(conversation.getId(), roundCause, seq));
-        loop(conversation, token, loopConfig);
+        try {
+            ThreadPoolFactory.getAgentLoopExecutor().execute(() -> loop(conversation, token, loopConfig));
+            // 链配置在此冻结；每轮消息快照在 loop 内取，后台结果补偿续链在 loop 尾部另起
+            eventPublisher.publish(seq -> new RoundStarted(conversation.getId(), roundCause, seq));
+        } catch (RejectedExecutionException rejectedExecutionException) {
+            LOG.warn("agent loop executor exceeded for conversation {}", conversation.getId());
+            eventPublisher.publish(seq -> new RoundCancelled(conversation.getId(), seq));
+        }
     }
 
     /**
@@ -231,56 +237,54 @@ public class AgentLoop {
      * 生成的会话不必在前台：卡片经会话 id 定向落库
      */
     private void loop(Conversation conversation, AtomicBoolean cancelled, LoopConfig loopConfig) {
-        CompletableFuture.runAsync(() -> {
-            PrepareParams prepareParams;
-            LoopControl loopControl = new LoopControl();
-            boolean justCompressed = false;
-            long start = System.currentTimeMillis();
-            // 这里是唯一调用 doStream 的地方。停止后整条链不再发任何新请求：
-            // 普通续轮由 doStream requestContinue 驱动（停止后不会 requestContinue），
-            // 压缩轮的强制续轮在轮末 requestContinue，下一轮判 cancelled 拦住
-            while (loopControl.hasMoreRounds() && !cancelled.get()) {
-                int round = loopControl.nextRound();
-                try {
-                    long roundStart = System.currentTimeMillis();
-                    prepareParams = appendMessages(conversation, loopConfig); // 每轮快照：只重取历史，配置不动（建卡统一在 appendUiMessages）
-                    boolean needCompress = doContextManage(conversation, prepareParams, loopConfig, justCompressed);
-                    AiMessage aiMessage = appendUiMessages(conversation, needCompress);
-                    prepareParams = new PrepareParams(prepareParams.provider, aiMessage, prepareParams.paramsBuilder);
-                    doStream(conversation, cancelled, prepareParams, loopControl);
-                    if (needCompress && !loopControl.hasMoreRounds()) {
-                        // 压缩轮后强制补一轮续轮：走 requestContinue 正常计数，不能靠 while 条件
-                        // 旁路进门——续轮 executed 会反超 requested，续轮里的工具调用再
-                        // requestContinue 只是把缺口补平，hasMoreRounds 仍为 false，链提前收束
-                        loopControl.requestContinue();
-                    }
-                    justCompressed = needCompress;
-                    long roundEnd = System.currentTimeMillis();
-                    double elapsedSeconds = (roundEnd - roundStart) / 1000.0;
-                    eventPublisher.publish(seq -> new RoundFinished(conversation.getId(),
-                            buildUsageView(conversation, elapsedSeconds), !loopControl.hasMoreRounds(), seq));
-                } catch (Throwable e) {
-                    LOG.error("agent loop exception", e);
-                    eventPublisher.publish(seq -> new RoundFailed(conversation.getId(), e.getMessage(), seq));
-                    break; // 快照/流式异常：放弃续轮，避免失败快照反复重试
+        PrepareParams prepareParams;
+        LoopControl loopControl = new LoopControl();
+        boolean justCompressed = false;
+        long start = System.currentTimeMillis();
+        // 这里是唯一调用 doStream 的地方。停止后整条链不再发任何新请求：
+        // 普通续轮由 doStream requestContinue 驱动（停止后不会 requestContinue），
+        // 压缩轮的强制续轮在轮末 requestContinue，下一轮判 cancelled 拦住
+        while (loopControl.hasMoreRounds() && !cancelled.get()) {
+            int round = loopControl.nextRound();
+            try {
+                long roundStart = System.currentTimeMillis();
+                prepareParams = appendMessages(conversation, loopConfig); // 每轮快照：只重取历史，配置不动（建卡统一在 appendUiMessages）
+                boolean needCompress = doContextManage(conversation, prepareParams, loopConfig, justCompressed);
+                AiMessage aiMessage = appendUiMessages(conversation, needCompress);
+                prepareParams = new PrepareParams(prepareParams.provider, aiMessage, prepareParams.paramsBuilder);
+                doStream(conversation, cancelled, prepareParams, loopControl);
+                if (needCompress && !loopControl.hasMoreRounds()) {
+                    // 压缩轮后强制补一轮续轮：走 requestContinue 正常计数，不能靠 while 条件
+                    // 旁路进门——续轮 executed 会反超 requested，续轮里的工具调用再
+                    // requestContinue 只是把缺口补平，hasMoreRounds 仍为 false，链提前收束
+                    loopControl.requestContinue();
                 }
+                justCompressed = needCompress;
+                long roundEnd = System.currentTimeMillis();
+                double elapsedSeconds = (roundEnd - roundStart) / 1000.0;
+                eventPublisher.publish(seq -> new RoundFinished(conversation.getId(),
+                        buildUsageView(conversation, elapsedSeconds), !loopControl.hasMoreRounds(), seq));
+            } catch (Throwable e) {
+                LOG.error("agent loop exception", e);
+                eventPublisher.publish(seq -> new RoundFailed(conversation.getId(), e.getMessage(), seq));
+                break; // 快照/流式异常：放弃续轮，避免失败快照反复重试
             }
-            // 双参 remove：条目还是本轮令牌才清（防御性的对称）
-            running.remove(conversation.getId(), cancelled);
-            long end = System.currentTimeMillis();
-            long elapsedSeconds = (end - start) / 1000;
-            if (cancelled.get()) {
-                eventPublisher.publish(seq -> new RoundCancelled(conversation.getId(), seq));
-            }
-            LOG.info("loop of {} ends after {} rounds, elapsed {}s", conversation.getId(), loopControl.executed, elapsedSeconds);
-            // 后台结果补偿（顺序关键：先放锁再查标记——bg 回调抢锁失败必然发生在放锁之前，
-            // 本查必然能看见它留的标记）。生成期间送达的结果在链释放、会话已空闲时补一轮
-            // 让模型消化；用户主动停止的链丢弃标记（结果已在历史里，随下一条用户消息自然带上）
-            if (pendingBgDelivery.remove(conversation.getId()) && !cancelled.get()) {
-                tryStartAgentLoop(conversation, RoundCause.BACKGROUND, null);
-                // 抢锁失败：新链已持有会话，其快照必然包含该结果（注入先于标记），不会漏消化
-            }
-        });
+        }
+        // 双参 remove：条目还是本轮令牌才清（防御性的对称）
+        running.remove(conversation.getId(), cancelled);
+        long end = System.currentTimeMillis();
+        long elapsedSeconds = (end - start) / 1000;
+        if (cancelled.get()) {
+            eventPublisher.publish(seq -> new RoundCancelled(conversation.getId(), seq));
+        }
+        LOG.info("loop of {} ends after {} rounds, elapsed {}s", conversation.getId(), loopControl.executed, elapsedSeconds);
+        // 后台结果补偿（顺序关键：先放锁再查标记——bg 回调抢锁失败必然发生在放锁之前，
+        // 本查必然能看见它留的标记）。生成期间送达的结果在链释放、会话已空闲时补一轮
+        // 让模型消化；用户主动停止的链丢弃标记（结果已在历史里，随下一条用户消息自然带上）
+        if (pendingBgDelivery.remove(conversation.getId()) && !cancelled.get()) {
+            tryStartAgentLoop(conversation, RoundCause.BACKGROUND, null);
+            // 抢锁失败：新链已持有会话，其快照必然包含该结果（注入先于标记），不会漏消化
+        }
     }
 
     private static UsageView buildUsageView(Conversation conversation, double elapsedSeconds) {
@@ -445,7 +449,7 @@ public class AgentLoop {
                 } else if (event instanceof ResponseDeltaDoneEvent) {
                     appendAiMessage("", aiMessage, cancelled);
                 } else if (event instanceof FunctionToolCallStartEvent e) {
-                    addToolCall(conversation.getId(), e.name(), e.callId(), callIdHandleMap);
+                    callIdHandleMap.computeIfAbsent(e.callId(), key -> new ToolCallHandle(conversation.getId(), e.name(), key));
                     callIdByItemId.put(e.id(), e.callId());
                     argsByCallId.put(e.callId(), new StringBuilder());
                     ToolCall toolCall = new ToolCall();
@@ -477,8 +481,8 @@ public class AgentLoop {
                     toolCall.setApprovalGate((tc, additionalRequest) ->
                             requestToolApproval(tc, promptParams.getAgentMode(), callIdHandleMap, cancelled, additionalRequest));
                     toolCall.setWorkspace(promptParams.getWorkspace());
-                    toolCall.setBackGroundTask((callId, output) -> whenBackgroundTaskDone(conversation,
-                            callId, output, pendingBgDelivery, this, repo, eventPublisher));
+                    toolCall.setBackGroundTask((callId, output) -> this.whenBackgroundTaskDone(conversation,
+                            callId, output, pendingBgDelivery));
                     if (toolCallHandle != null) {
                         toolCallHandle.markExecuting();
                     }
@@ -526,21 +530,19 @@ public class AgentLoop {
         }
     }
 
-    private static void whenBackgroundTaskDone(Conversation conversation, String callId, String output,
-                                               Set<String> PENDING_BG_DELIVERY, AgentLoop agentLoop,
-                                               ConversationRepository repo, EventPublisher eventPublisher) {
+    private void whenBackgroundTaskDone(Conversation conversation, String callId, String output,
+                                               Set<String> PENDING_BG_DELIVERY) {
         // bash 后台任务完成回调（bgTask 线程触发）：落库+广播（工具消息回填、注入用户消息），
         // 会话空闲（抢到锁）则自动续一轮让模型消化后台结果；生成中只落库并留补偿标记，
         // 本轮链释放时若已空闲会补一轮——结果落在快照之后也没人理的缝隙由这里兜住
-        if (onBackGroundTaskDone(conversation, callId, output, repo, eventPublisher)) {
+        if (onBackGroundTaskDone(conversation, callId, output)) {
             String convId = conversation.getId();
             PENDING_BG_DELIVERY.add(convId); // 先记再抢：抢锁失败的间隙由链释放兜底；抢到了由快照对称清除
-            agentLoop.tryStartAgentLoop(conversation, RoundCause.BACKGROUND, null);
+            tryStartAgentLoop(conversation, RoundCause.BACKGROUND, null);
         }
     }
 
-    public static boolean onBackGroundTaskDone(Conversation conversation, String callId, String output,
-                                               ConversationRepository repo, EventPublisher eventPublisher) {
+    public boolean onBackGroundTaskDone(Conversation conversation, String callId, String output) {
         String conversationId = conversation.getId();
         StateEvent event = eventPublisher.publish(seq -> {
             Message updated = repo.completeBackGroundTask(conversationId, callId, output);
@@ -646,11 +648,6 @@ public class AgentLoop {
             return;
         }
         stream.finishThinking();
-    }
-
-    private void addToolCall(String conversationId, String name, String callId, Map<String, ToolCallHandle> callIdHandleMap) {
-        ToolCallHandle toolCallHandle = new ToolCallHandle(conversationId, name, callId);
-        callIdHandleMap.put(callId, toolCallHandle);
     }
 
     private static CompletableFuture<Void> performToolCall(ToolCall toolCall, ToolCallHandle toolCallHandle) {
@@ -883,9 +880,15 @@ public class AgentLoop {
             String finalArgs = (arguments == null || arguments.isEmpty()) ? args.toString() : arguments;
             eventPublisher.publish(seq -> {
                 message = repo.completeToolCall(conId, message.messageId(), result, b, finalArgs);
+                if (message == null) {
+                    return null;
+                }
                 return new ToolStateChanged(conId, message.messageId(),
                         message.callId(), RecordConverter.toToolState(message.toolStatus()), result, finalArgs, false, seq);
             });
+            if (message == null) {
+                return;
+            }
             eventPublisher.publish(seq -> new MessageCompleted(conId, message.messageId(), seq));
         }
 

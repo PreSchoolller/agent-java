@@ -7,7 +7,7 @@ import java.util.function.Function;
 public interface EventPublisher {
 
     /**
-     * 为保证事件与持久化一致性，建议将落盘行为在 function 中进行
+     * 为保证事件与持久化一致性，建议将内存改动在 function 中进行
      * 暂不支持在 function 中嵌套调用本方法
      *
      * @param function 给定 seq，返回 StateEvent
