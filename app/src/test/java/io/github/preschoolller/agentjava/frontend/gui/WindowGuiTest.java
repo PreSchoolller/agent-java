@@ -1030,6 +1030,53 @@ class WindowGuiTest {
     }
 
     /**
+     * 重复的 {@code MessageAppended} 不能建第二张卡（"投影先到、事件后到"是常态：广播线程异步派发）；
+     * 事件流出现缺口时按投影整体重同步。这两条是"界面状态与 seq 对齐"的最后一道。
+     */
+    @Test
+    @Order(23)
+    void s23_duplicateAppendAndGapResync() throws Exception {
+        TestApp.Session session = store.newConversation();
+        edt(() -> WINDOW.loadSession(session.getId()));
+        Thread.sleep(200);
+
+        // 1) 用户消息：同一 messageId 上屏两次 → 仍只有一张卡
+        String userText = "重复上屏的用户消息（s23）";
+        Message user = new Message(Message.ROLE_USER, userText, System.currentTimeMillis());
+        edt(() -> {
+            WINDOW.showUserMessage(session.getId(), user);
+            WINDOW.showUserMessage(session.getId(), user);
+        });
+        Thread.sleep(300);
+        assertEquals(1, uiCountTextPanesContaining(userText), "重复的用户消息只留一张卡");
+
+        // 2) AI 消息：同一 messageId 开两次卡 → 复用同一张，增量仍落在上面
+        String aiText = "重复上屏的 AI 正文（s23）";
+        Message ai = new Message(Message.ROLE_AI, "", System.currentTimeMillis());
+        Window.AiStream[] streams = new Window.AiStream[2];
+        edt(() -> {
+            streams[0] = WINDOW.openAiCard(session.getId(), ai);
+            streams[1] = WINDOW.openAiCard(session.getId(), ai);
+        });
+        Thread.sleep(200);
+        edt(() -> streams[0].appendChunk(aiText));
+        Thread.sleep(400);
+        assertEquals(1, uiCountTextPanesContaining(aiText), "重复的 AI 消息只留一张卡");
+        edt(() -> streams[0].finish());
+        Thread.sleep(200);
+
+        // 3) 缺口重同步：store 里有一条界面从没收到过事件的消息，重同步后按投影补上
+        String gapText = "只有投影里才有的消息（s23）";
+        store.appendMessage(session.getId(), Message.ROLE_AI, gapText);
+        Thread.sleep(100);
+        assertFalse(uiHasTextPaneContaining(gapText), "重同步前界面不知道这条（没走过事件）");
+        edt(() -> WINDOW.resyncFromSnapshot());
+        Thread.sleep(400);
+        assertTrue(uiHasTextPaneContaining(gapText), "缺口后按投影重建，补上漏掉的消息");
+        assertFalse(uiHasTextPaneContaining(userText), "重同步是整体重建，没落库的临时卡自然消失");
+    }
+
+    /**
      * 输入框回车键位（换行需求）：纯回车发送；Shift+回车 / Ctrl+回车 / Shift+Ctrl+回车
      * 不发送、由自己往光标处插 \n（默认 binding 对修饰回车不可靠，见踩坑 #32）。合成
      * KeyEvent 走真实监听器路径。**不依赖"会话已有消息"**：活跃会话在此刻可能是空的，
@@ -1441,6 +1488,22 @@ class WindowGuiTest {
             }
         });
         return found[0];
+    }
+
+    /** 窗口里内容包含该片段的 JTextPane 数量（重复卡片断言用：用户卡与 AI 正文都落在 JTextPane） */
+    private static int uiCountTextPanesContaining(String fragment) throws Exception {
+        int[] count = {0};
+        edt(() -> {
+            List<Component> all = new ArrayList<>();
+            collectComponents(WINDOW, all);
+            for (Component component : all) {
+                if (component instanceof javax.swing.JTextPane pane
+                        && pane.getText() != null && pane.getText().contains(fragment)) {
+                    count[0]++;
+                }
+            }
+        });
+        return count[0];
     }
 
     /** 窗口里是否存在内容以该前缀开头的 JTextArea（工具卡结果区展开/收起断言用） */

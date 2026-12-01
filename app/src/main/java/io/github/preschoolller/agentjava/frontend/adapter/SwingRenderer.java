@@ -144,9 +144,12 @@ public final class SwingRenderer implements EventListener {
                 || event instanceof SessionPinned) {
             later(window::refreshSessions);
         } else if (event instanceof GapDetected gap) {
-            // 事件缺口：当前只提示。接侧栏/历史快照时在这里补一次 session()/snapshot() 全量拉取
-            later(() -> window.showNotice(null,
-                    "事件流缺口（since=" + gap.sinceSeq() + "，最早=" + gap.earliestSeq() + "），请重新打开会话"));
+            // 缺口 = 一批事件永远拿不到了（埋进回放窗口外）：增量补不回来，按最新投影整体重建。
+            // 不重建的话界面会停在半截状态，而且后续增量落在一张与投影不一致的卡上。
+            later(() -> {
+                window.showNotice(null, "事件流出现缺口（since=" + gap.sinceSeq() + "），已按最新状态重新同步");
+                window.resyncFromSnapshot();
+            });
         } else if (event instanceof ConfigChanged) {
             // 明确不接：配置面板保存即有回执，不必重拉。
             // 显式列出，让下面那条兜底日志只为“新加事件忘了接”响起
@@ -182,19 +185,27 @@ public final class SwingRenderer implements EventListener {
         if (message == null) {
             return;
         }
+        String cardKey = key(sessionId, message.messageId());
         if (message.isToolCall()) {
             later(() -> {
+                if (toolCards.containsKey(cardKey)) {
+                    return; // 重复的 MessageAppended：句柄与卡片都已就位（Window 侧还会按 id 复用卡片）
+                }
                 Window.ToolCallHandle handle = window.openToolCard(sessionId, message);
-                toolCards.put(key(sessionId, message.messageId()), handle);
+                toolCards.put(cardKey, handle);
                 if (message.callId() != null) {
                     callIds.put(key(sessionId, message.callId()), message.messageId());
                 }
             });
         } else if (Message.ROLE_USER.equals(message.role())) {
-            later(() -> window.showUserMessage(sessionId, message));
+            later(() -> window.showUserMessage(sessionId, message)); // Window 内按 messageId 幂等
         } else {
-            later(() -> aiStreams.put(key(sessionId, message.messageId()),
-                    window.openAiCard(sessionId, message)));
+            later(() -> {
+                if (aiStreams.containsKey(cardKey)) {
+                    return; // 同上：流还在跑，别用新句柄盖掉它攒下的正文
+                }
+                aiStreams.put(cardKey, window.openAiCard(sessionId, message));
+            });
         }
     }
 
