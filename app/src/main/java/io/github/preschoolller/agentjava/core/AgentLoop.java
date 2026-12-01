@@ -218,12 +218,14 @@ public class AgentLoop {
             return;
         }
         try {
+            eventPublisher.publish(seq -> new RoundStarted(conversation.getId(), roundCause, seq));
             ThreadPoolFactory.getAgentLoopExecutor().execute(() -> loop(conversation, token, loopConfig));
             // 链配置在此冻结；每轮消息快照在 loop 内取，后台结果补偿续链在 loop 尾部另起
-            eventPublisher.publish(seq -> new RoundStarted(conversation.getId(), roundCause, seq));
         } catch (RejectedExecutionException rejectedExecutionException) {
             LOG.warn("agent loop executor exceeded for conversation {}", conversation.getId());
+            running.remove(conversation.getId(), token);
             eventPublisher.publish(seq -> new RoundCancelled(conversation.getId(), seq));
+            eventPublisher.publish(seq -> new Notice(conversation.getId(), NoticeLevel.ERROR, "并发限制", seq));
         }
     }
 
@@ -451,7 +453,7 @@ public class AgentLoop {
                 } else if (event instanceof FunctionToolCallStartEvent e) {
                     callIdHandleMap.computeIfAbsent(e.callId(), key -> new ToolCallHandle(conversation.getId(), e.name(), key));
                     callIdByItemId.put(e.id(), e.callId());
-                    argsByCallId.put(e.callId(), new StringBuilder());
+                    argsByCallId.computeIfAbsent(e.callId(), key -> new StringBuilder());
                     ToolCall toolCall = new ToolCall();
                     toolCall.setTool(ToolManager.findByName(e.name()));
                     toolCall.setArguments("");
@@ -499,6 +501,9 @@ public class AgentLoop {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             LOG.error("agent 流式轮被中断", e);
+        } catch (RejectedExecutionException e) {
+            LOG.error("exceeds provider concurrent limit", e);
+            eventPublisher.publish(seq -> new Notice(conversation.getId(), NoticeLevel.ERROR, "Error: 并发限制" + e.getMessage(), seq));
         } catch (RuntimeException e) {
             eventPublisher.publish(seq -> new Notice(conversation.getId(), NoticeLevel.ERROR, "Error: " + e.getMessage(), seq));
             throw e;
@@ -838,13 +843,13 @@ public class AgentLoop {
         public void finish() {
             timer.cancel();
             eventPublisher.publish(seq -> {
-                repo.updateMessageContent(conId, message.messageId(), content.toString(), thinking.toString());
+                repo.updateMessageContent(conId, message.messageId(), content.toString(), thinking.toString(), true);
                 return new MessageCompleted(conId, message.messageId(), seq);
             });
         }
 
         void flush() {
-            repo.updateMessageContent(conId, message.messageId(), content.toString(), thinking.toString());
+            repo.updateMessageContent(conId, message.messageId(), content.toString(), thinking.toString(), false);
         }
     }
 
@@ -877,6 +882,9 @@ public class AgentLoop {
         }
 
         public void finish(String result, boolean b, String arguments) {
+            if (message == null) {
+                return;
+            }
             String finalArgs = (arguments == null || arguments.isEmpty()) ? args.toString() : arguments;
             eventPublisher.publish(seq -> {
                 message = repo.completeToolCall(conId, message.messageId(), result, b, finalArgs);

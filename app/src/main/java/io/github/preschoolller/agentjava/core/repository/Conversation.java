@@ -193,6 +193,11 @@ public class Conversation {
     Message addMessage(Message.Role role, String text) {
         List<Message> loadedMessages = ensureLoaded();
         Message message = new Message(role, text, System.currentTimeMillis());
+        Message.State tmp = Message.State.PENDING;
+        if (Message.Role.ROLE_USER.equals(role) || Message.Role.ROLE_CONTEXT_MANAGER.equals(role)) {
+            tmp = Message.State.DONE;
+        }
+        message = message.withState(tmp);
         loadedMessages.add(message);
         if (Message.Role.ROLE_USER.equals(role) && loadedMessages.size() == 1) {
             title = abbreviate(text, 20);
@@ -211,6 +216,7 @@ public class Conversation {
      *  下一轮请求构建以它为裁剪起点；标记本身不进请求，UI 也不渲染 */
     Message addContextMarker() {
         Message message = new Message(Message.Role.ROLE_CONTEXT_MANAGER, "", System.currentTimeMillis());
+        message = message.withState(Message.State.DONE);
         ensureLoaded().add(message);
         return message;
     }
@@ -246,7 +252,7 @@ public class Conversation {
      *  bash 后台提交是特例：成功翻 bg-running 等后台回调写终态；池满等提交失败（协议文案
      *  "background task submitted failed" 开头，ToolCall 仍为 COMPLETE）显式翻 error；
      *  前台任务被用户终止（结果带"(已手动终止)"标记）翻 bg-killed 复用"已终止"徽标 */
-    Message updateToolResult(String targetId, String result, boolean success, String arguments) {
+    Message updateToolResult(String targetId, String result, boolean success, String arguments, boolean streamDone) {
         for (int i = 0; i < messages.size(); i++) {
             if (Objects.equals(messages.get(i).messageId(), targetId)) {
                 Message target = messages.get(i);
@@ -259,6 +265,9 @@ public class Conversation {
                     status = Message.ToolStatus.STATUS_BG_KILLED;
                 }
                 Message updated = target.withText(result).withArgs(arguments).withStatus(status);
+                if (streamDone) {
+                    updated = updated.withState(Message.State.DONE);
+                }
                 messages.set(i, updated);
                 return updated;
             }
@@ -314,19 +323,26 @@ public class Conversation {
             if (callId == null || !callId.equals(target.callId())) {
                 continue;
             }
+            Message updated = null;
             if (Message.ToolStatus.STATUS_BG_RUNNING.equals(target.toolStatus())) {
                 String section = "—— 后台任务完成 ——\n"
                         + (output == null || output.isBlank() ? "(无输出)" : output.strip());
-                Message updated = target.withText(target.text() + "\n" + section).withStatus(Message.ToolStatus.STATUS_BG_DONE);
-                loadedMessages.set(i, updated);
-                return updated;
+                String newText = target.text() + "\n" + section;
+                updated = target.withText(newText).withStatus(Message.ToolStatus.STATUS_BG_DONE);
+            } else if (Message.ToolStatus.STATUS_BG_KILLED.equals(target.toolStatus())) {
+                if (output == null || output.isBlank()) {
+                    updated = target;
+                } else {
+                    String newText = target.text() + "\n" + output.strip();
+                    updated = target.withText(newText).withStatus(Message.ToolStatus.STATUS_BG_KILLED);
+                }
             }
-            if (Message.ToolStatus.STATUS_BG_KILLED.equals(target.toolStatus())) {
-                Message updated = output == null || output.isBlank() ? target
-                        : target.withText(target.text() + "\n" + output.strip()).withStatus(Message.ToolStatus.STATUS_BG_KILLED);
-                loadedMessages.set(i, updated);
-                return updated;
+            if (updated == null) {
+                return null;
             }
+            updated = updated.withState(Message.State.DONE);
+            loadedMessages.set(i, updated);
+            return updated;
         }
         return null;
     }
@@ -342,6 +358,7 @@ public class Conversation {
             if (callId != null && callId.equals(target.callId())
                     && Message.ToolStatus.STATUS_BG_RUNNING.equals(target.toolStatus())) {
                 Message updated = target.withText(target.text() + "\n—— 已手动终止 ——").withStatus(Message.ToolStatus.STATUS_BG_KILLED);
+                updated = updated.withState(Message.State.DONE);
                 loadedMessages.set(i, updated);
                 return updated;
             }
@@ -350,10 +367,13 @@ public class Conversation {
     }
 
     /** 流式结束：正文与独立思考一起替换，返回替换后的新记录；没找到返回 null */
-    Message updateMessageContent(String target, String text, String thinking) {
+    Message updateMessageContent(String target, String text, String thinking, boolean streamDone) {
         for (int i = 0; i < messages.size(); i++) {
             if (Objects.equals(messages.get(i).messageId(), target)) {
                 Message updated = messages.get(i).withContent(text, thinking);
+                if (streamDone) {
+                    updated = updated.withState(Message.State.DONE);
+                }
                 messages.set(i, updated);
                 return updated;
             }
