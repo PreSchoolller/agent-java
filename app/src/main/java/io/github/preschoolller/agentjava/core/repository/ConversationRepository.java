@@ -1,10 +1,11 @@
 package io.github.preschoolller.agentjava.core.repository;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.type.TypeReference;
 import io.github.preschoolller.agentjava.backend.maintenance.ShutDownJob;
 import io.github.preschoolller.agentjava.spi.common.Constants;
-import io.github.preschoolller.agentjava.spi.enums.AgentMode;
-import io.github.preschoolller.agentjava.spi.enums.ReasoningEffortEnum;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -15,7 +16,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -318,6 +318,12 @@ public class ConversationRepository implements Closeable {
         }
         return null;
     }
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record ConvMeta(@JsonProperty("version") int version,
+                            @JsonProperty("conversations") List<Conversation> conversations) {
+
+    }
 
     /**
      * 仅保存元数据，会话由钩子保存
@@ -331,23 +337,20 @@ public class ConversationRepository implements Closeable {
             snapShot = List.copyOf(conversations);
             metaDirty = false;
         }
-        List<Object> array = new ArrayList<>();
+        List<Conversation> toBeSaved = new ArrayList<>();
         for (Conversation conversation : snapShot) {
             if (conversation.isKnownEmpty()) {
                 deleteSessionFile(conversation.getId());
                 continue;
             }
-            Map<String, Object> map = serializeConversation(conversation);
-            array.add(map);
+            toBeSaved.add(conversation);
         }
-        Map<String, Object> root = new LinkedHashMap<>();
-        root.put("version", HISTORY_VERSION);
-        root.put("conversations", array);
+        ConvMeta convMeta = new ConvMeta(HISTORY_VERSION, toBeSaved);
         try {
             // 临时文件写完再原子改名：写一半崩溃时旧文件完好无损
             Path tempPath = file.resolveSibling("temp-" + file.getFileName());
             Files.createDirectories(file.getParent());
-            Files.writeString(tempPath, JsonKit.write(root));
+            Files.writeString(tempPath, JsonKit.toPrettyJsonString(convMeta));
             Files.move(tempPath, file, ATOMIC_MOVE);
         } catch (IOException e) {
             synchronized (this) {
@@ -397,46 +400,12 @@ public class ConversationRepository implements Closeable {
             for (Map.Entry<String, List<Message>> changedEntry : snapShot.entrySet()) {
                 String id = changedEntry.getKey();
                 List<Message> messages = changedEntry.getValue();
-                syncSession(JsonKit.toJsonString(messages), id);
+                syncSession(JsonKit.toPrettyJsonString(messages), id);
             }
             for (String id : deleteIds) {
                 deleteSessionFile(id);
             }
         }
-    }
-
-    private Map<String, Object> serializeConversation(Conversation conversation) {
-        Map<String, Object> map = new LinkedHashMap<>();
-        map.put("id", conversation.getId());
-        map.put("title", conversation.getTitle());
-        map.put("createdAt", conversation.getCreatedAt());
-        map.put("updatedAt", conversation.getUpdatedAt());
-        map.put("pinned", conversation.isPinned());
-        if (conversation.getWorkspace() != null) {
-            map.put("workspace", conversation.getWorkspace()); // null（默认工作区）不写键
-        }
-        if (conversation.getModelName() != null) {
-            // 会话级模型记忆（输入区下拉恢复用）；缺键（旧文件/没发过消息）= 未记录
-            map.put("model", conversation.getModelName());
-            map.put("modelProfile", conversation.getModelProfile());
-        }
-        if (conversation.getReasoningEffort() != null || conversation.getAgentMode() != null) {
-            // 会话级偏好记忆（思考强度/权限模式，发送时盖戳）；缺键（旧文件）= 未记录
-            if (conversation.getReasoningEffort() != null) {
-                map.put("reasoningEffort", conversation.getReasoningEffort().name());
-            }
-            if (conversation.getAgentMode() != null) {
-                map.put("agentMode", conversation.getAgentMode().name());
-            }
-        }
-        if (conversation.getUsage() != null) {
-            // 最近一轮用量（胶囊恢复 + 以后上下文管理用）；缺键（旧文件/没跑过轮）= 未记录
-            Conversation.Usage usage = conversation.getUsage();
-            map.put("usageInput", usage.inputTokens());
-            map.put("usageOutput", usage.outputTokens());
-            map.put("usageElapsed", usage.elapsedSeconds());
-        }
-        return map;
     }
 
     private void syncSession(String messages, String conversationId) {
@@ -465,53 +434,21 @@ public class ConversationRepository implements Closeable {
             return;
         }
         try {
-            Object root = JsonKit.parse(Files.readString(file));
-            // v1 起从 conversations 字段取。
-            // 以后升版本时在 version 分支里做字段迁移，别把用户旧历史读丢。
-            List<?> items = null;
-            if (root instanceof Map<?, ?> map) {
-                items = (List<?>) map.get("conversations");
-            }
+            ConvMeta root = JsonKit.parse(Files.readString(file), new TypeReference<>() {});
+            List<Conversation> items = root.conversations;
             if (items == null) {
                 return;
             }
-            for (Object item : items) {
-                Map<?, ?> map = (Map<?, ?>) item;
-                Conversation conversation = new Conversation(
-                        str(map.get("id")), str(map.get("title")),
-                        num(map.get("createdAt")), num(map.get("updatedAt")));
-                conversation.setPinned(Boolean.TRUE.equals(map.get("pinned")));
-                Object workspace = map.get("workspace"); // 缺键（旧文件/默认工作区）= null
-                if (workspace != null && !String.valueOf(workspace).isBlank()) {
-                    conversation.setWorkspace(String.valueOf(workspace));
-                }
-                Object modelName = map.get("model"); // 会话级模型记忆：缺键（旧文件/没发过消息）= 未记录
-                if (modelName != null && !String.valueOf(modelName).isBlank()) {
-                    Object modelProfile = map.get("modelProfile");
-                    conversation.setModelOption(
-                            modelProfile == null ? null : String.valueOf(modelProfile),
-                            String.valueOf(modelName));
-                }
-                Object effortName = map.get("reasoningEffort"); // 会话级偏好记忆：缺键（旧文件）= 未记录
-                Object modeName = map.get("agentMode");
-                if (effortName != null || modeName != null) {
-                    conversation.setDialogPreferences(
-                            parseEnum(ReasoningEffortEnum.class, effortName),
-                            parseEnum(AgentMode.class, modeName));
-                }
-                Object usageInput = map.get("usageInput"); // 最近一轮用量：三键齐才算有（防半截数据）
-                if (usageInput != null && map.get("usageOutput") != null && map.get("usageElapsed") != null) {
-                    conversation.setUsage(new Conversation.Usage(
-                            num(usageInput), num(map.get("usageOutput")), dbl(map.get("usageElapsed"))));
-                }
+            for (Conversation conversation : items) {
                 // 按需加载：启动只读元数据，消息挂回读钩子，首次触达该会话消息时才读单会话文件。
                 // 消息只认单会话文件（文件名=会话 id）——旧格式内嵌消息不迁移，读到坏文件按无消息处理
                 String id = conversation.getId();
                 conversation.attachLoader(() -> readSessionMessages(id));
                 conversations.add(conversation);
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
             LOG.error("failed to load conversations: ", e);
+            Runtime.getRuntime().exit(-1);// 预期 load 任何异常直接停止 app
         }
     }
 
@@ -551,32 +488,6 @@ public class ConversationRepository implements Closeable {
             return new ArrayList<>(); // 半截文件：已解析出来的也不要用，展示空会话比展示半截历史好
         }
         return messages;
-    }
-
-    private static String str(Object value) {
-        return value == null ? "" : String.valueOf(value);
-    }
-
-    private static long num(Object value) {
-        return value instanceof Number number ? number.longValue() : 0L;
-    }
-
-    private static double dbl(Object value) {
-        return value instanceof Number number ? number.doubleValue() : 0.0;
-    }
-
-    /**
-     * 枚举名 → 枚举值；null/未知名（旧文件遇到被删改的枚举值）回落 null = 未记录
-     */
-    private static <E extends Enum<E>> E parseEnum(Class<E> type, Object name) {
-        if (name == null) {
-            return null;
-        }
-        try {
-            return Enum.valueOf(type, String.valueOf(name));
-        } catch (IllegalArgumentException e) {
-            return null;
-        }
     }
 
     @Override

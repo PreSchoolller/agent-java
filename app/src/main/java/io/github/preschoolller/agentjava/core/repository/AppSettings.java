@@ -1,5 +1,6 @@
 package io.github.preschoolller.agentjava.core.repository;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import io.github.preschoolller.agentjava.spi.enums.AgentMode;
 import io.github.preschoolller.agentjava.spi.common.Constants;
 import io.github.preschoolller.agentjava.spi.enums.ReasoningEffortEnum;
@@ -15,6 +16,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -122,7 +124,12 @@ public final class AppSettings {
 
     private AppSettings(Path file) {
         this.file = file;
-        load();
+        try {
+            load();
+        } catch (Throwable e) {
+            System.err.println("Error loading settings file: " + file.toString());
+            Runtime.getRuntime().exit(-1);
+        }
     }
 
     /** 单例入口（读默认配置文件） */
@@ -650,17 +657,7 @@ public final class AppSettings {
             properties.setProperty(prefix + "backendUrl", profile.getBackendUrl());
             properties.setProperty(prefix + "key", profile.getKey());
             properties.setProperty(prefix + "model", profile.getModel());
-            // 模型目录（含元数据）整块序列化；逗号列在 JSON 里不影响属性值边界（properties 值不截断）
-            StringBuilder metasJson = new StringBuilder("[");
-            List<ModelMeta> metas = profile.getModelMetas();
-            for (int i = 0; i < metas.size(); i++) {
-                if (i > 0) {
-                    metasJson.append(',');
-                }
-                metasJson.append(JsonKit.write(metas.get(i).toJson()));
-            }
-            metasJson.append(']');
-            properties.setProperty(prefix + "modelsMeta", metasJson.toString());
+            properties.setProperty(prefix + "modelsMeta", JsonKit.toJsonString(profile.getModelMetas()));
             properties.setProperty(prefix + "apiType", profile.getApiType());
             properties.setProperty(prefix + "temperature", String.valueOf(profile.getTemperature()));
             properties.setProperty(prefix + "maxTokens", String.valueOf(profile.getMaxTokens()));
@@ -688,15 +685,7 @@ public final class AppSettings {
         properties.setProperty("default.agentMode", defaultAgentMode.name());
         // MCP 服务器名单（MCP 页编辑）：空名单不落键（缺键=没有服务器）
         if (!mcpServers.isEmpty()) {
-            StringBuilder mcpJson = new StringBuilder("[");
-            for (int i = 0; i < mcpServers.size(); i++) {
-                if (i > 0) {
-                    mcpJson.append(',');
-                }
-                mcpJson.append(JsonKit.write(mcpServers.get(i).toJson()));
-            }
-            mcpJson.append(']');
-            properties.setProperty("mcpServers", mcpJson.toString());
+            properties.setProperty("mcpServers", JsonKit.toJsonString(mcpServers));
         }
 
         properties.setProperty("windowWidth", String.valueOf(windowWidth));
@@ -800,14 +789,11 @@ public final class AppSettings {
         String mcpRaw = properties.getProperty("mcpServers");
         if (mcpRaw != null && !mcpRaw.isBlank()) {
             try {
-                for (Object item : (List<?>) JsonKit.parse(mcpRaw)) {
-                    if (item instanceof Map<?, ?> map) {
-                        McpServer server = McpServer.fromJson((Map<String, Object>) map);
-                        if (!server.getName().isBlank()) {
-                            mcpServers.add(server);
-                        }
-                    }
-                }
+                List<McpServer> servers = JsonKit.parse(mcpRaw, new TypeReference<>() {});
+                mcpServers.addAll(servers.stream()
+                        .filter(Objects::nonNull)
+                        .filter(ms -> !ms.getName().isBlank())
+                        .toList());
             } catch (Exception e) {
                 System.err.println("mcpServers 解析失败（忽略已存名单）: " + e.getMessage());
                 mcpServers = new ArrayList<>();
@@ -871,9 +857,7 @@ public final class AppSettings {
         String modelsMeta = properties.getProperty(prefix + "modelsMeta");
         if (modelsMeta != null && !modelsMeta.isBlank()) {
             List<ModelMeta> metas = new ArrayList<>();
-            for (Object item : (List<?>) JsonKit.parse(modelsMeta)) {
-                // 名字空白（手工编辑坏条目）直接丢弃，目录里留空名只会让下拉出空白项
-                ModelMeta meta = ModelMeta.fromJson((Map<String, Object>) item);
+            for (ModelMeta meta : JsonKit.parse(modelsMeta, new TypeReference<List<ModelMeta>>() {})) {
                 if (meta.getName() != null && !meta.getName().isBlank()) {
                     metas.add(meta);
                 }
