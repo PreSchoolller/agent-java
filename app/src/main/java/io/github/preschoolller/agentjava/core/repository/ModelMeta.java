@@ -1,9 +1,5 @@
 package io.github.preschoolller.agentjava.core.repository;
 
-import com.fasterxml.jackson.annotation.JsonIgnore;
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.annotation.JsonProperty;
 import io.github.preschoolller.agentjava.spi.enums.ReasoningEffortEnum;
 
 /**
@@ -15,26 +11,18 @@ import io.github.preschoolller.agentjava.spi.enums.ReasoningEffortEnum;
  * 默认推理等级接了输出区：选中该模型时思考强度下拉自动带出（空=跟随对话当前选择），
  * 取值是 ReasoningEffortEnum 的枚举名。
  */
-@JsonInclude(JsonInclude.Include.NON_NULL)
-@JsonIgnoreProperties(ignoreUnknown = true)
 public class ModelMeta {
 
-    @JsonProperty("name")
     private String name;
     /** 上下文窗口（纯数字 token 数，空=未设置）；非法值不入库见 setCtxWindow */
-    @JsonProperty("ctxWindow")
     private String ctxWindow = "";
     /** 最大输出 token 数（自由文本，空=未设置） */
-    @JsonProperty("maxOutput")
     private String maxOutput = "";
     /** 默认推理等级：ReasoningEffortEnum 的枚举名，空 = 跟随对话当前选择 */
-    @JsonProperty("reasoning")
     private String reasoning = "";
     /** 输入能力：文本（模型至少能收文本，默认有） */
-    @JsonProperty("text")
     private boolean text = true;
     /** 输入能力：图片（当前会话还不发图片，先存档） */
-    @JsonProperty("image")
     private boolean image = false;
 
     public ModelMeta() {
@@ -67,7 +55,6 @@ public class ModelMeta {
     }
 
     /** 空串/纯数字才是合法上下文窗口值（null/空白=未设置算合法，是清除语义） */
-    @JsonIgnore
     public static boolean isValidCtxWindow(String value) {
         return value != null && value.matches("\\d+");
     }
@@ -113,7 +100,6 @@ public class ModelMeta {
         return "";
     }
 
-    @JsonIgnore
     public boolean isText() {
         return text;
     }
@@ -122,7 +108,6 @@ public class ModelMeta {
         this.text = text;
     }
 
-    @JsonIgnore
     public boolean isImage() {
         return image;
     }

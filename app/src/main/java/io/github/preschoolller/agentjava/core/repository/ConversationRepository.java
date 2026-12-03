@@ -1,10 +1,10 @@
 package io.github.preschoolller.agentjava.core.repository;
 
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.type.TypeReference;
 import io.github.preschoolller.agentjava.backend.maintenance.ShutDownJob;
+import io.github.preschoolller.agentjava.core.repository.dto.ConversationDto;
+import io.github.preschoolller.agentjava.core.repository.dto.HistoryDto;
+import io.github.preschoolller.agentjava.core.repository.dto.MessageDto;
 import io.github.preschoolller.agentjava.spi.common.Constants;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -318,12 +318,6 @@ public class ConversationRepository implements Closeable {
         }
         return null;
     }
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    private record ConvMeta(@JsonProperty("version") int version,
-                            @JsonProperty("conversations") List<Conversation> conversations) {
-
-    }
 
     /**
      * 仅保存元数据，会话由钩子保存
@@ -337,20 +331,20 @@ public class ConversationRepository implements Closeable {
             snapShot = List.copyOf(conversations);
             metaDirty = false;
         }
-        List<Conversation> toBeSaved = new ArrayList<>();
+        List<ConversationDto> toBeSaved = new ArrayList<>();
         for (Conversation conversation : snapShot) {
             if (conversation.isKnownEmpty()) {
                 deleteSessionFile(conversation.getId());
                 continue;
             }
-            toBeSaved.add(conversation);
+            toBeSaved.add(DtoMapper.toDto(conversation));
         }
-        ConvMeta convMeta = new ConvMeta(HISTORY_VERSION, toBeSaved);
+        HistoryDto root = new HistoryDto(HISTORY_VERSION, toBeSaved);
         try {
             // 临时文件写完再原子改名：写一半崩溃时旧文件完好无损
             Path tempPath = file.resolveSibling("temp-" + file.getFileName());
             Files.createDirectories(file.getParent());
-            Files.writeString(tempPath, JsonKit.toPrettyJsonString(convMeta));
+            Files.writeString(tempPath, JsonKit.toPrettyJsonString(root));
             Files.move(tempPath, file, ATOMIC_MOVE);
         } catch (IOException e) {
             synchronized (this) {
@@ -399,7 +393,10 @@ public class ConversationRepository implements Closeable {
             }
             for (Map.Entry<String, List<Message>> changedEntry : snapShot.entrySet()) {
                 String id = changedEntry.getKey();
-                List<Message> messages = changedEntry.getValue();
+                List<MessageDto> messages = new ArrayList<>(changedEntry.getValue().size());
+                for (Message message : changedEntry.getValue()) {
+                    messages.add(DtoMapper.toDto(message));
+                }
                 syncSession(JsonKit.toPrettyJsonString(messages), id);
             }
             for (String id : deleteIds) {
@@ -434,21 +431,31 @@ public class ConversationRepository implements Closeable {
             return;
         }
         try {
-            ConvMeta root = JsonKit.parse(Files.readString(file), new TypeReference<>() {});
-            List<Conversation> items = root.conversations;
+            HistoryDto root = JsonKit.parse(Files.readString(file), new TypeReference<HistoryDto>() {});
+            // 版本闸门：比当前版本还新的文件说明是更新版应用写的，拿旧结构硬解只会丢字段
+            if (root.version() > HISTORY_VERSION) {
+                LOG.error("history file version {} is newer than supported {}, refuse to load: {}",
+                        root.version(), HISTORY_VERSION, file);
+                return;
+            }
+            List<ConversationDto> items = root.conversations();
             if (items == null) {
                 return;
             }
-            for (Conversation conversation : items) {
+            for (ConversationDto dto : items) {
                 // 按需加载：启动只读元数据，消息挂回读钩子，首次触达该会话消息时才读单会话文件。
                 // 消息只认单会话文件（文件名=会话 id）——旧格式内嵌消息不迁移，读到坏文件按无消息处理
+                Conversation conversation = DtoMapper.toDomain(dto);
                 String id = conversation.getId();
                 conversation.attachLoader(() -> readSessionMessages(id));
                 conversations.add(conversation);
             }
-        } catch (Throwable e) {
-            LOG.error("failed to load conversations: ", e);
-            Runtime.getRuntime().exit(-1);// 预期 load 任何异常直接停止 app
+        } catch (Exception e) {
+            // 预期 load 任何异常直接停止 app：带着半个索引继续跑，后续落盘会用空索引覆盖用户历史
+            LOG.error("failed to load conversations from {}: ", file, e);
+            System.err.println("对话历史加载失败，应用退出。文件: " + file
+                    + "。若文件已损坏，备份后删除该文件再启动。");
+            Runtime.getRuntime().exit(-1);
         }
     }
 
@@ -462,8 +469,9 @@ public class ConversationRepository implements Closeable {
             return messages; // 从没说过话的会话没有单文件，不是错误
         }
         try {
-            List<Message> raw = JsonKit.parse(Files.readString(sessionFile), new TypeReference<>() {});
-            for (Message item : raw) {
+            List<MessageDto> raw = JsonKit.parse(Files.readString(sessionFile), new TypeReference<List<MessageDto>>() {});
+            for (MessageDto dto : raw) {
+                Message item = DtoMapper.toDomain(dto);
                 // 崩溃恢复（P0-5）：running 只该存在于活着的进程内存里，读盘遇到就是上次崩了/被杀的
                 // 残留，翻成 interrupted（前端显示"已中断"灰态）；其空结果回传时本就被
                 // buildRoleMessages 的空文本跳过，不会发给后端。
