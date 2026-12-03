@@ -1,6 +1,9 @@
 package io.github.preschoolller.agentjava.core.repository;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import io.github.preschoolller.agentjava.core.repository.dto.McpServerDto;
+import io.github.preschoolller.agentjava.core.repository.dto.ModelMetaDto;
 import io.github.preschoolller.agentjava.spi.enums.AgentMode;
 import io.github.preschoolller.agentjava.spi.common.Constants;
 import io.github.preschoolller.agentjava.spi.enums.ReasoningEffortEnum;
@@ -16,7 +19,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -126,8 +128,10 @@ public final class AppSettings {
         this.file = file;
         try {
             load();
-        } catch (Throwable e) {
-            System.err.println("Error loading settings file: " + file.toString());
+        } catch (Exception e) {
+            System.err.println("设置加载失败，应用退出。文件: " + file
+                    + "。若文件已损坏，备份后删除该文件再启动。");
+            e.printStackTrace();
             Runtime.getRuntime().exit(-1);
         }
     }
@@ -657,7 +661,7 @@ public final class AppSettings {
             properties.setProperty(prefix + "backendUrl", profile.getBackendUrl());
             properties.setProperty(prefix + "key", profile.getKey());
             properties.setProperty(prefix + "model", profile.getModel());
-            properties.setProperty(prefix + "modelsMeta", JsonKit.toJsonString(profile.getModelMetas()));
+            properties.setProperty(prefix + "modelsMeta", JsonKit.toJsonString(toModelMetaDtos(profile.getModelMetas())));
             properties.setProperty(prefix + "apiType", profile.getApiType());
             properties.setProperty(prefix + "temperature", String.valueOf(profile.getTemperature()));
             properties.setProperty(prefix + "maxTokens", String.valueOf(profile.getMaxTokens()));
@@ -685,7 +689,11 @@ public final class AppSettings {
         properties.setProperty("default.agentMode", defaultAgentMode.name());
         // MCP 服务器名单（MCP 页编辑）：空名单不落键（缺键=没有服务器）
         if (!mcpServers.isEmpty()) {
-            properties.setProperty("mcpServers", JsonKit.toJsonString(mcpServers));
+            List<McpServerDto> dtos = new ArrayList<>(mcpServers.size());
+            for (McpServer server : mcpServers) {
+                dtos.add(DtoMapper.toDto(server));
+            }
+            properties.setProperty("mcpServers", JsonKit.toJsonString(dtos));
         }
 
         properties.setProperty("windowWidth", String.valueOf(windowWidth));
@@ -784,19 +792,15 @@ public final class AppSettings {
                 properties.getProperty("default.reasoningEffort"), ReasoningEffortEnum.HIGH);
         defaultAgentMode = loadEnum(AgentMode.class,
                 properties.getProperty("default.agentMode"), AgentMode.EDIT);
-        // MCP 服务器名单：缺键=没有；坏 JSON/坏条目宽容处理——坏 JSON 整块丢，名字空白的条目丢弃
+        // MCP 服务器名单：缺键=没有；坏 JSON 整块丢，坏条目单条丢——一个手改坏的条目不该带走整份配置
         mcpServers = new ArrayList<>();
         String mcpRaw = properties.getProperty("mcpServers");
         if (mcpRaw != null && !mcpRaw.isBlank()) {
-            try {
-                List<McpServer> servers = JsonKit.parse(mcpRaw, new TypeReference<>() {});
-                mcpServers.addAll(servers.stream()
-                        .filter(Objects::nonNull)
-                        .filter(ms -> !ms.getName().isBlank())
-                        .toList());
-            } catch (Exception e) {
-                System.err.println("mcpServers 解析失败（忽略已存名单）: " + e.getMessage());
-                mcpServers = new ArrayList<>();
+            for (McpServerDto dto : parseEachLeniently(mcpRaw, McpServerDto.class, "mcpServers")) {
+                McpServer server = DtoMapper.toDomain(dto);
+                if (!server.getName().isBlank()) {
+                    mcpServers.add(server);
+                }
             }
         }
         // 日志设置：等级非法值落默认；旧版全局 logLevel 键迁移成控制台等级（新键缺位时才用）
@@ -857,7 +861,9 @@ public final class AppSettings {
         String modelsMeta = properties.getProperty(prefix + "modelsMeta");
         if (modelsMeta != null && !modelsMeta.isBlank()) {
             List<ModelMeta> metas = new ArrayList<>();
-            for (ModelMeta meta : JsonKit.parse(modelsMeta, new TypeReference<List<ModelMeta>>() {})) {
+            for (ModelMetaDto dto : parseEachLeniently(modelsMeta, ModelMetaDto.class, prefix + "modelsMeta")) {
+                // 名字空白（手工编辑坏条目）直接丢弃，目录里留空名只会让下拉出空白项
+                ModelMeta meta = DtoMapper.toDomain(dto);
                 if (meta.getName() != null && !meta.getName().isBlank()) {
                     metas.add(meta);
                 }
@@ -878,6 +884,40 @@ public final class AppSettings {
         profile.setMaxTokens(parseInt(properties.getProperty(prefix + "maxTokens"), profile.getMaxTokens()));
         profile.setSystemPrompt(properties.getProperty(prefix + "systemPrompt", profile.getSystemPrompt()));
         return profile;
+    }
+
+    private static List<ModelMetaDto> toModelMetaDtos(List<ModelMeta> metas) {
+        List<ModelMetaDto> dtos = new ArrayList<>(metas.size());
+        for (ModelMeta meta : metas) {
+            dtos.add(DtoMapper.toDto(meta));
+        }
+        return dtos;
+    }
+
+    /**
+     * 逐条宽容解析：整块坏 JSON 当没存，单条坏条目跳过——与旧实现"不让一个坏条目炸掉整个设置加载"
+     * 的语义一致（这条路径出错会连累 AppSettings 构造器 fail-fast）。
+     */
+    private static <T> List<T> parseEachLeniently(String raw, Class<T> type, String what) {
+        List<T> result = new ArrayList<>();
+        List<JsonNode> nodes;
+        try {
+            nodes = JsonKit.parse(raw, new TypeReference<List<JsonNode>>() {});
+        } catch (RuntimeException e) {
+            System.err.println(what + " 解析失败（忽略已存内容）: " + e.getMessage());
+            return result;
+        }
+        if (nodes == null) {
+            return result;
+        }
+        for (JsonNode node : nodes) {
+            try {
+                result.add(Constants.getObjectMapper().treeToValue(node, type));
+            } catch (Exception e) {
+                System.err.println(what + " 条目解析失败（已跳过该条）: " + e.getMessage());
+            }
+        }
+        return result;
     }
 
     /** 旧格式迁移：顶层 backendUrl/model/... 平面键整体归入"默认"方案 */

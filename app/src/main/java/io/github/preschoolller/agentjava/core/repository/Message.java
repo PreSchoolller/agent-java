@@ -1,12 +1,5 @@
 package io.github.preschoolller.agentjava.core.repository;
 
-import com.fasterxml.jackson.annotation.JsonCreator;
-import com.fasterxml.jackson.annotation.JsonIgnore;
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.annotation.JsonValue;
-
 import java.util.Arrays;
 import java.util.Map;
 import java.util.UUID;
@@ -21,18 +14,16 @@ import java.util.stream.Collectors;
  * 拼标签（前后拼接、与正文混杂、思考正文乱序传递三个问题一起消掉）。
  * 思考内容不由 Markdown 渲染器解析，渲染走独立组件 ThinkingPane。
  */
-@JsonInclude(JsonInclude.Include.NON_NULL)
-@JsonIgnoreProperties(ignoreUnknown = true)
-public record Message(@JsonProperty("role") Role role,
-                      @JsonProperty("text") String text,
-                      @JsonProperty("time") long time,
-                      @JsonProperty("name") String toolName,
-                      @JsonProperty("args") String toolArgs,
-                      @JsonProperty("status") ToolStatus toolStatus,
-                      @JsonProperty("callId") String callId,
-                      @JsonProperty("thinking") String thinking,
-                      @JsonProperty("message_id") String messageId,
-                      @JsonProperty("state") State state) {
+public record Message(Role role,
+                      String text,
+                      long time,
+                      String toolName,
+                      String toolArgs,
+                      ToolStatus toolStatus,
+                      String callId,
+                      String thinking,
+                      String messageId,
+                      State state) {
 
     /** 聊天消息（user/ai）用这个构造，工具字段与思考为 null */
     public Message(Role role, String text, long time) {
@@ -45,13 +36,11 @@ public record Message(@JsonProperty("role") Role role,
         this(role, text, time, toolName, toolArgs, toolStatus, callId, null, UUID.randomUUID().toString(), State.PENDING);
     }
 
-    @JsonIgnore
     public boolean isToolCall() {
         return Message.Role.ROLE_TOOL.equals(role);
     }
 
     /** 上下文压缩水位线标记：不进请求（请求构建按它裁剪水位线之前的历史）、瀑布流/导出不渲染 */
-    @JsonIgnore
     public boolean isContextMarker() {
         return Message.Role.ROLE_CONTEXT_MANAGER.equals(role);
     }
@@ -92,7 +81,6 @@ public record Message(@JsonProperty("role") Role role,
         return new Message(role, text, time, toolName, toolArgs, toolStatus, callId, thinking, messageId, newState);
     }
 
-    @JsonIgnoreProperties(ignoreUnknown = true)
     public enum Role {
         ROLE_USER("user"),
         ROLE_AI("ai"),
@@ -103,7 +91,6 @@ public record Message(@JsonProperty("role") Role role,
         ROLE_CONTEXT_MANAGER("context-manager"),
         ;
 
-        @JsonValue
         private final String role;
 
         private static final  Map<String, Role> BY_ROLE = Arrays.stream(Role.values())
@@ -117,13 +104,11 @@ public record Message(@JsonProperty("role") Role role,
             return role;
         }
 
-        @JsonCreator
         public static Role fromString(String role) {
             return BY_ROLE.get(role);
         }
     }
 
-    @JsonIgnoreProperties(ignoreUnknown = true)
     public enum ToolStatus {
         RUNNING("running"),
         OK("ok"),
@@ -137,7 +122,6 @@ public record Message(@JsonProperty("role") Role role,
         INTERRUPTED("interrupted"),
         ;
 
-        @JsonValue
         private final String status;
 
         private static final Map<String, ToolStatus> BY_STATUS = Arrays.stream(ToolStatus.values())
@@ -151,7 +135,6 @@ public record Message(@JsonProperty("role") Role role,
             return status;
         }
 
-        @JsonCreator
         public static ToolStatus getByStatus(String status) {
             return BY_STATUS.get(status);
         }
@@ -165,14 +148,12 @@ public record Message(@JsonProperty("role") Role role,
     /**
      * 消息流式状态，读盘出来的状态只能为 DONE/FAILED，PENDING翻转为FAILED
      */
-    @JsonIgnoreProperties(ignoreUnknown = true)
     public enum State {
         DONE("done"),// 正常结束，预期此状态 Message 不可修改
         FAILED("failed"),// 非正常结束（输出中应用关闭）
         PENDING("pending"),// 读盘将此状态反转为Failed
         ;
 
-        @JsonValue
         private final String state;
 
         private static final Map<String, State> BY_STATE = Arrays.stream(values())
@@ -186,7 +167,6 @@ public record Message(@JsonProperty("role") Role role,
             return state;
         }
 
-        @JsonCreator
         public static State getByState(String state) {
             return BY_STATE.get(state);
         }
