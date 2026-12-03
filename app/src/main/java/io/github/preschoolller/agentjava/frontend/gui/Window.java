@@ -55,6 +55,7 @@ import java.awt.Dimension;
 import java.awt.EventQueue;
 import java.awt.FlowLayout;
 import java.awt.Font;
+import java.awt.FontMetrics;
 import java.awt.GraphicsEnvironment;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
@@ -154,6 +155,14 @@ public class Window extends JFrame implements Sidebar.Sessions {
     private static final int INPUT_SIDE_INSETS = 24;
     /** 自适应高度的墨迹余量：emoji 等回退字体墨迹超出行框底（= 行内渲染的 TEXT_ROW_INK_SLACK 同源问题） */
     private static final int INPUT_INK_SLACK = 4;
+    /** 模型下拉宽度自适应（用户报"模型名+方案名太长，模型栏看不全"）：按最宽条目量，夹在下限/上限之间。
+     *  上限之外装不下的名字靠悬停提示看全名。宽度只在重建/窗口缩放时重算，不跟着选中项跳（避免整排控件抖） */
+    private static final int MODEL_COMBO_MIN_WIDTH = 150;
+    private static final int MODEL_COMBO_MAX_WIDTH = 320;
+    /** 模型下拉除文字外的宽度：箭头按钮 20 + 值区内衬/边框余量 */
+    private static final int MODEL_COMBO_CHROME = 46;
+    /** 输入行右侧固定占位：思考强度 90 + 发送/停止 144（都按两枚按钮算，生成态切换不跳宽）+ FlowLayout 间距 18 */
+    private static final int MODEL_COMBO_ROW_RESERVED = 90 + 144 + 18;
     private static final DateTimeFormatter TIME_FORMAT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault());
 
@@ -937,6 +946,13 @@ public class Window extends JFrame implements Sidebar.Sessions {
     private void rebuildUi() {
         boolean expanded = sidebar == null || sidebar.isExpanded();
         int divider = splitPane == null ? Sidebar.EXPANDED_WIDTH : splitPane.getDividerLocation();
+        // 空白页（草稿）没有会话可查：输入框里的字和三个下拉的选择只活在控件上，
+        // 重建前先取下来、建完原样放回——否则保存设置回来，刚打的一段话连同选项一起没了
+        boolean draftPage = activeId == null;
+        String draftText = draftPage && inputTextArea != null ? inputTextArea.getText() : null;
+        Object draftModel = draftPage && modelCombo != null ? modelCombo.getSelectedItem() : null;
+        int draftEffort = draftPage && effortCombo != null ? effortCombo.getSelectedIndex() : -1;
+        int draftMode = draftPage && modeCombo != null ? modeCombo.getSelectedIndex() : -1;
         if (sidebar != null) {
             sidebar.detach();
         }
@@ -944,6 +960,9 @@ public class Window extends JFrame implements Sidebar.Sessions {
         getContentPane().removeAll();
         buildUi();
         showActiveSession();
+        if (draftPage) {
+            restoreDraftComposition(draftText, draftModel, draftEffort, draftMode);
+        }
         if (expanded) {
             splitPane.setDividerLocation(Math.max(divider, Sidebar.EXPANDED_WIDTH));
         } else {
@@ -952,6 +971,32 @@ public class Window extends JFrame implements Sidebar.Sessions {
         }
         getContentPane().revalidate();
         getContentPane().repaint();
+    }
+
+    /**
+     * 空白页重建后放回输入区状态（文字 + 模型/思考强度/权限模式）。三项选择在空白页没有会话可落，
+     * 只活在控件上。顺序有讲究：模型先回（它的监听器会按模型默认推理等级带一次强度），强度再回覆盖。
+     * 空白页 activeId 为 null，下拉监听器回写会话的分支自然不触发。
+     */
+    private void restoreDraftComposition(String text, Object model, int effortIndex, int modeIndex) {
+        if (text != null && !text.isEmpty()) {
+            inputTextArea.setText(text);
+            inputTextArea.setCaretPosition(text.length());
+        }
+        if (model != null) {
+            for (int i = 0; i < modelCombo.getItemCount(); i++) {
+                if (model.equals(modelCombo.getItemAt(i))) {
+                    modelCombo.setSelectedItem(modelCombo.getItemAt(i));
+                    break;
+                }
+            }
+        }
+        if (effortIndex >= 0 && effortIndex < EFFORT_OPTIONS.length) {
+            effortCombo.setSelectedIndex(effortIndex);
+        }
+        if (modeIndex >= 0 && modeIndex < MODE_OPTIONS.length) {
+            modeCombo.setSelectedIndex(modeIndex);
+        }
     }
 
     /** 当前显示会话的 id；无会话时 null */
@@ -2251,6 +2296,9 @@ public class Window extends JFrame implements Sidebar.Sessions {
         }
         String forked = app.forkSession(displayedConvId, card.message.messageId());
         if (forked != null) {
+            // core 的 fork 只复制消息/标题/工作区，不带模型与偏好：沿用输入区当前选择
+            //（此刻显示的还是源会话的选择），先盖再切，否则分叉的首轮同样落到全局默认
+            stampInputOptions(forked);
             reloadSessions();
             loadSession(forked);
         }
@@ -2387,6 +2435,7 @@ public class Window extends JFrame implements Sidebar.Sessions {
         refreshRegenerateButtons();
         waterfallPanel.revalidate();
         if (regenerateHandler != null && activeId != null) {
+            stampInputOptions(activeId); // 重新生成与发送同一套语义：先按输入区当前选择盖戳
             regenerateHandler.accept(activeId);
         }
     }
@@ -2953,11 +3002,43 @@ public class Window extends JFrame implements Sidebar.Sessions {
                 return;
             }
             sessionId = created.sessionId();
+            // 先盖戳再切：此刻下拉还是草稿页上的选择，切过去时 showSession 按投影恢复，
+            // 新会话字段为空会被刷成全局回落值（模型下拉则不动，与实际请求用的模型不一致）
+            stampInputOptions(sessionId);
             loadSession(sessionId); // 建完立刻切过去，草稿态随之收掉
+        } else {
+            // 发送时盖戳（设计如此）：下拉与会话记忆本已同步，这一步补的是没盖过戳的会话
+            // （注入/旧版本建的），否则首轮请求会悄悄走核心的全局回落值
+            stampInputOptions(sessionId);
         }
         pendingSubmit.put(sessionId, text);
         inputTextArea.setText("");
         inputHandler.accept(sessionId, text);
+    }
+
+    /**
+     * 把输入区当前选择（模型/方案、思考强度、权限模式）盖到会话上：发送/重新生成前调。
+     *
+     * <p>输入区的三个下拉只在有 activeId 时才随选择回写（{@code pushModel/pushEffort/pushMode}），
+     * 空白页阶段改下拉只改了界面。而 core 起链时读的是会话上的字段，字段为空就回落全局默认
+     * （模型=第一个方案的默认模型、强度/模式=设置里的默认值）——请求会与下拉显示不一致；
+     * 随后 {@code showSession} 又按投影把下拉刷成那份回落值，看起来像"选好的被改掉了"。
+     *
+     * <p>新建会话必须先盖再 {@code loadSession}（投影恢复会把空字段刷成回落值）；已有会话在
+     * 发送前盖，补的是注入/旧版本会话缺失的记忆。模型失效（设置里已删/改名）时 setModel
+     * 返回 false，会话保持原样，由核心回落默认。
+     */
+    private void stampInputOptions(String sessionId) {
+        if (app == null || sessionId == null) {
+            return;
+        }
+        String model = getSelectedModel();
+        String profile = getSelectedModelProfile();
+        if (model != null && profile != null) {
+            app.setModel(sessionId, profile, model);
+        }
+        app.setReasoningEffort(sessionId, ViewAdapter.coreEffort(getSelectedEffort()));
+        app.setAgentMode(sessionId, ViewAdapter.coreMode(getSelectedMode()));
     }
 
     /**
@@ -3107,8 +3188,7 @@ public class Window extends JFrame implements Sidebar.Sessions {
         if (modelCombo.getItemCount() > 0) {
             modelCombo.setSelectedIndex(0);
         }
-        modelCombo.setPreferredSize(new Dimension(180, 26));
-        modelCombo.setToolTipText("本次对话使用的模型（所有配置方案的模型；跨方案选择随选随用）");
+        modelCombo.setPreferredSize(new Dimension(MODEL_COMBO_MIN_WIDTH, 26)); // 实际宽度由 fitModelComboWidth 按内容与窗口算
         effortCombo = new JComboBox<>(new String[]{"关闭", "低", "中", "高", "超高"});
         effortCombo.setSelectedIndex(3);
         effortCombo.setPreferredSize(new Dimension(90, 26));
@@ -3121,10 +3201,12 @@ public class Window extends JFrame implements Sidebar.Sessions {
         // 模型元数据里的"默认推理等级"接出：选中模型变化时思考强度带出该模型的默认值
         //（元数据没设 = 跟随当前选择，不动）
         modelCombo.addActionListener(e -> {
+            updateModelComboTooltip(); // 悬停提示跟着选中项走（长名字看全名）
             syncEffortToModelDefault();
             pushModel();
         });
         syncEffortToModelDefault(); // 初值也带一次（上面 setSelectedItem 早于监听器注册）
+        updateModelComboTooltip();
 
         // 输入框左下角：权限模式（计划=只读 / 编辑=允许改文件 / 完全访问=不受限）
         modeCombo = new JComboBox<>(new String[]{"计划模式", "编辑模式", "完全访问", "纯聊天"});
@@ -3162,13 +3244,15 @@ public class Window extends JFrame implements Sidebar.Sessions {
         inputScroll.setPreferredSize(new Dimension(0, INPUT_MIN_HEIGHT));
         inputBox.add(inputScroll, BorderLayout.CENTER);
         inputBox.add(controlsRow, BorderLayout.SOUTH);
-        // 改窗口宽度时折行位置变了，高度要按新宽度重算
+        // 改窗口宽度时折行位置变了，高度要按新宽度重算；模型栏宽度也按新窗口预算重算
         inputBox.addComponentListener(new ComponentAdapter() {
             @Override
             public void componentResized(ComponentEvent e) {
                 refitInputHeight();
+                fitModelComboWidth();
             }
         });
+        fitModelComboWidth(); // 输入框还没布局（宽 0）时按内容算一次，首个 componentResized 再按窗口预算收窄
     }
 
     /**
@@ -3247,6 +3331,50 @@ public class Window extends JFrame implements Sidebar.Sessions {
     /** 输入区当前选中的思考强度 */
     public ReasoningEffortEnum getSelectedEffort() {
         return EFFORT_OPTIONS[effortCombo.getSelectedIndex()];
+    }
+
+    /**
+     * 模型下拉宽度自适应（用户报"模型名 + 方案名太长，输入框下的模型栏看不全"）：
+     * 按**所有条目**的最宽文本量（不是选中项——避免切模型时整排控件跟着抖），
+     * 夹在 MIN/MAX 之间；窗口窄到一行放不下时按行内剩余宽度继续收窄，
+     * 保住左侧权限模式与右侧发送/停止不被挤掉。装不下的名字靠悬停提示看全名。
+     * 只在重建与窗口缩放时算；在 EDT 上调用。
+     */
+    private void fitModelComboWidth() {
+        if (modelCombo == null || inputBox == null) {
+            return;
+        }
+        FontMetrics metrics = modelCombo.getFontMetrics(modelCombo.getFont());
+        int widest = 0;
+        for (int i = 0; i < modelCombo.getItemCount(); i++) {
+            widest = Math.max(widest, metrics.stringWidth(String.valueOf(modelCombo.getItemAt(i))));
+        }
+        int desired = Math.max(MODEL_COMBO_MIN_WIDTH,
+                Math.min(MODEL_COMBO_MAX_WIDTH, widest + MODEL_COMBO_CHROME));
+        int available = Integer.MAX_VALUE;
+        if (inputBox.getWidth() > 0 && modeCombo != null) {
+            Insets insets = inputBox.getInsets();
+            // BorderLayout 的 6px 水平缝夹在权限模式与右侧组之间
+            int row = inputBox.getWidth() - insets.left - insets.right
+                    - modeCombo.getPreferredSize().width - 6;
+            available = row - MODEL_COMBO_ROW_RESERVED;
+        }
+        int width = Math.max(MODEL_COMBO_MIN_WIDTH, Math.min(desired, available));
+        if (modelCombo.getPreferredSize().width != width) {
+            modelCombo.setPreferredSize(new Dimension(width, 26));
+            modelCombo.revalidate();
+        }
+    }
+
+    /** 模型下拉的悬停提示：完整「模型（方案）」——宽度自适应到上限仍装不下时，靠它看全名 */
+    private void updateModelComboTooltip() {
+        if (modelCombo == null) {
+            return;
+        }
+        Object selected = modelCombo.getSelectedItem();
+        modelCombo.setToolTipText(selected instanceof ModelOption option
+                ? "本次对话使用的模型：" + option.modelName() + "（方案：" + option.profileName() + "）"
+                : "本次对话使用的模型（所有配置方案的模型；跨方案选择随选随用）");
     }
 
     /**

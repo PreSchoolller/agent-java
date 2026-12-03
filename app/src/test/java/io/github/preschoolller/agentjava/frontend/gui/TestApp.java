@@ -100,6 +100,24 @@ public final class TestApp implements AgentApp {
         public void setStatus(SessionStatus status) {
             this.status = status == null ? SessionStatus.IDLE : status;
         }
+
+        // —— 输入区盖戳（模型/思考强度/权限模式）断言用：新建/分叉会话应带上这三项 ——
+
+        public String getModelName() {
+            return modelName;
+        }
+
+        public String getModelProfile() {
+            return modelProfile;
+        }
+
+        public ReasoningEffort getEffort() {
+            return effort;
+        }
+
+        public AgentMode getMode() {
+            return mode;
+        }
     }
 
     private final List<Session> sessions = new ArrayList<>();

@@ -3,6 +3,7 @@ package io.github.preschoolller.agentjava.frontend.gui;
 import io.github.preschoolller.agentjava.core.enums.SessionStatus;
 import io.github.preschoolller.agentjava.core.repository.AppSettings;
 import io.github.preschoolller.agentjava.core.repository.ModelMeta;
+import io.github.preschoolller.agentjava.core.repository.Profile;
 import io.github.preschoolller.agentjava.frontend.adapter.Message;
 
 import org.junit.jupiter.api.AfterAll;
@@ -38,6 +39,7 @@ import java.util.concurrent.CountDownLatch;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -841,6 +843,17 @@ class WindowGuiTest {
         Thread.sleep(600);
         assertEquals(sizeBeforePlus + 1, store.getConversations().size(), "首次提交建一条会话");
         assertEquals(wsPath, store.getActive().getWorkspace(), "新会话绑定组工作区");
+        // 盖戳（用户报"新建会话后没有及时设置模型和思考强度"）：新会话的首轮请求读的是会话字段，
+        // 字段为空就回落全局默认——提交前必须把输入区当前选择写进会话（模型/方案 + 强度 + 模式）
+        TestApp.Session created = store.getActive();
+        edt(() -> {
+            assertEquals(WINDOW.getSelectedModel(), created.getModelName(), "新会话带上了输入区当前模型");
+            assertEquals(WINDOW.getSelectedModelProfile(), created.getModelProfile(), "新会话带上了模型所属方案");
+            assertNotNull(created.getEffort(), "新会话带上了思考强度");
+            assertEquals(WINDOW.getSelectedEffort().name(), created.getEffort().name(), "强度与下拉一致");
+            assertNotNull(created.getMode(), "新会话带上了权限模式");
+            assertEquals(WINDOW.getSelectedMode().name(), created.getMode().name(), "模式与下拉一致");
+        });
         assertTrue(sidebarGroupRows().stream().anyMatch(g -> wsName.equals(g[0]) && wsPath.equals(g[1])),
                 "提交后绑定分组在");
         // —— 组头折叠/展开：点组头收起只留头行（搜索激活时忽略收起态，这里的 query 为空） ——
@@ -1074,6 +1087,198 @@ class WindowGuiTest {
         Thread.sleep(400);
         assertTrue(uiHasTextPaneContaining(gapText), "缺口后按投影重建，补上漏掉的消息");
         assertFalse(uiHasTextPaneContaining(userText), "重同步是整体重建，没落库的临时卡自然消失");
+    }
+
+    /**
+     * 分叉会话也要带盖戳（与"新建会话后没有及时设置模型和思考强度"同一条链路）：core 的 fork
+     * 只复制消息/标题/工作区，模型/强度/模式不在复制项里；前端在切过去之前把输入区当前选择
+     * （此刻显示的就是源会话的选择）盖到分叉会话上，否则分叉的首轮同样落到全局默认。
+     */
+    @Test
+    @Order(24)
+    void s24_forkInheritsInputOptions() throws Exception {
+        TestApp.Session source = store.newConversation();
+        store.appendMessage(source.getId(), Message.ROLE_USER, "分叉前的问题（s24）");
+        store.appendMessage(source.getId(), Message.ROLE_AI, "分叉点上的回答（s24）");
+        edt(() -> WINDOW.loadSession(source.getId()));
+        Thread.sleep(600);
+        // 卡片右上角"…"默认隐藏（悬停才出）：先合成 mouseEntered 让它显示，再点开菜单
+        edt(() -> {
+            List<Component> all = new ArrayList<>();
+            collectComponents(WINDOW, all);
+            for (Component component : all) {
+                if (component instanceof javax.swing.JPanel) {
+                    component.dispatchEvent(new MouseEvent(component,
+                            MouseEvent.MOUSE_ENTERED, System.currentTimeMillis(), 0, 5, 5, 0, false));
+                }
+            }
+        });
+        Thread.sleep(400);
+        edt(() -> {
+            List<Component> all = new ArrayList<>();
+            collectComponents(WINDOW, all);
+            for (Component component : all) {
+                if (component instanceof javax.swing.JButton button && "…".equals(button.getText())
+                        && button.isShowing()) {
+                    button.doClick();
+                    return;
+                }
+            }
+            throw new AssertionError("没找到消息操作「…」按钮");
+        });
+        Thread.sleep(400);
+        edt(() -> {
+            // 轻量/重量 popup 都可能：前者挂在主窗层级里，后者是独立窗口，扫全部顶层窗口一并覆盖
+            for (java.awt.Window window : java.awt.Window.getWindows()) {
+                List<Component> all = new ArrayList<>();
+                collectComponents(window, all);
+                for (Component component : all) {
+                    if (component instanceof javax.swing.JMenuItem item && "分叉对话".equals(item.getText())) {
+                        item.doClick();
+                        return;
+                    }
+                }
+            }
+            throw new AssertionError("没找到「分叉对话」菜单项");
+        });
+        Thread.sleep(800);
+        // 合成点击不会走真实的 MenuSelectionManager 收尾：轻量 popup 仍挂在主窗层级里，
+        // 不清掉会跟着进后续截图（s13 同款清理）
+        edt(() -> MenuSelectionManager.defaultManager().clearSelectedPath());
+        TestApp.Session forked = store.getActive();
+        assertNotEquals(source.getId(), forked.getId(), "分叉建出新会话并切过去");
+        assertEquals(2, forked.getMessages().size(), "分叉带上了分叉点及之前的历史");
+        edt(() -> {
+            assertEquals(WINDOW.getSelectedModel(), forked.getModelName(), "分叉带上输入区当前模型");
+            assertEquals(WINDOW.getSelectedModelProfile(), forked.getModelProfile(), "分叉带上模型所属方案");
+            assertNotNull(forked.getEffort(), "分叉带上思考强度");
+            assertEquals(WINDOW.getSelectedEffort().name(), forked.getEffort().name(), "强度与下拉一致");
+            assertNotNull(forked.getMode(), "分叉带上权限模式");
+            assertEquals(WINDOW.getSelectedMode().name(), forked.getMode().name(), "模式与下拉一致");
+        });
+    }
+
+    /**
+     * 没盖过戳的会话（外部注入/旧版本创建）发送前补盖：字段为空时 core 起链会回落全局默认，
+     * 与下拉显示的选择不一致。这里造一条"有历史、但三项记忆全空"的会话，敲回车后断言落地。
+     */
+    @Test
+    @Order(25)
+    void s25_submitStampsSessionWithoutMemory() throws Exception {
+        TestApp.Session legacy = store.newConversation();
+        store.appendMessage(legacy.getId(), Message.ROLE_USER, "旧会话里的一条历史（s25）");
+        edt(() -> WINDOW.loadSession(legacy.getId()));
+        Thread.sleep(400);
+        assertNull(legacy.getModelName(), "前置：这条会话没有模型记忆");
+        assertNull(legacy.getEffort(), "前置：这条会话没有强度记忆");
+        // 自带发送接线（有序列全跑时 s22 已把全局回调换成空实现）：本用例只关心盖戳，不依赖前序用例
+        edt(() -> WINDOW.onInputSubmitted(
+                (id, text) -> store.appendMessage(id, Message.ROLE_USER, text)));
+        edt(() -> WINDOW.getInputTextArea().setText("补一句（s25）"));
+        edt(() -> WINDOW.getInputTextArea().dispatchEvent(pressedEnter(0)));
+        Thread.sleep(300);
+        edt(() -> {
+            assertEquals(WINDOW.getSelectedModel(), legacy.getModelName(), "发送前补盖模型");
+            assertEquals(WINDOW.getSelectedModelProfile(), legacy.getModelProfile(), "方案一起补上");
+            assertNotNull(legacy.getEffort(), "发送前补盖强度");
+            assertEquals(WINDOW.getSelectedEffort().name(), legacy.getEffort().name(), "强度与下拉一致");
+            assertNotNull(legacy.getMode(), "发送前补盖模式");
+            assertEquals(WINDOW.getSelectedMode().name(), legacy.getMode().name(), "模式与下拉一致");
+        });
+        edt(() -> WINDOW.getInputTextArea().setText(""));
+    }
+
+    /**
+     * 空白页上保存设置（retheme 原地重建界面）不能丢掉正在 composing 的状态：草稿文字与
+     * 模型/思考强度/权限模式在空白页没有会话可落，只活在控件上，重建前必须自己收好再放回。
+     */
+    @Test
+    @Order(26)
+    void s26_draftSurvivesUiRebuild() throws Exception {
+        edt(() -> WINDOW.getSidebar().newConversationInGroup(null)); // 进空白页（草稿态）
+        Thread.sleep(300);
+        assertNull(WINDOW.getActiveSessionId(), "前置：站在空白页");
+        edt(() -> {
+            if (uiModelCombo().getItemCount() > 1) {
+                uiModelCombo().setSelectedIndex(1); // 模型先选（它的监听器可能带出默认强度）
+            }
+            uiComboStartingWith("关闭").setSelectedIndex(0);    // 思考强度：关闭（非默认）
+            uiComboStartingWith("计划模式").setSelectedIndex(0); // 权限模式：计划（非默认）
+            WINDOW.getInputTextArea().setText("保存设置前打了一半的话（s26）");
+        });
+        Thread.sleep(300);
+        Object[] expected = new Object[3];
+        edt(() -> {
+            expected[0] = uiModelCombo().getSelectedItem();
+            expected[1] = WINDOW.getSelectedEffort().name();
+            expected[2] = WINDOW.getSelectedMode().name();
+        });
+        edt(() -> WINDOW.retheme()); // 等价于设置面板点「保存」后的整体重建
+        Thread.sleep(800);
+        assertNull(WINDOW.getActiveSessionId(), "重建后仍在空白页（草稿态不跳会话）");
+        assertEquals("保存设置前打了一半的话（s26）", WINDOW.getInputTextArea().getText(), "草稿文字还在");
+        edt(() -> {
+            assertEquals(expected[0], uiModelCombo().getSelectedItem(), "模型选择还在");
+            assertEquals(expected[1], WINDOW.getSelectedEffort().name(), "思考强度还在");
+            assertEquals(expected[2], WINDOW.getSelectedMode().name(), "权限模式还在");
+        });
+        edt(() -> WINDOW.getInputTextArea().setText(""));
+    }
+
+    /**
+     * 模型栏宽度自适应（用户报"模型名 + 方案名太长，模型栏看不全"）：按最长条目量宽（上限 320），
+     * 窗口窄下来按行内余量收窄，装不下的全名靠悬停提示；宽度不随选中项跳。
+     */
+    @Test
+    @Order(27)
+    void s27_modelComboFitsLongNames() throws Exception {
+        String longModel = "claude-3-5-sonnet-20241022-extended-context-layout-regression";
+        Profile profile = AppSettings.get().getProfile(AppSettings.get().getProfileNames().get(0));
+        List<ModelMeta> before = profile.getModelMetas();
+        String beforeDefault = profile.getModel();
+        List<ModelMeta> withLong = new ArrayList<>(before);
+        withLong.add(0, new ModelMeta(longModel));
+        profile.setModelMetas(withLong);
+        int[] oldSize = new int[2];
+        try {
+            edt(() -> WINDOW.retheme()); // 下拉只在建界面时读配置，重建一次才看得到新模型
+            Thread.sleep(800);
+            edt(() -> uiModelCombo().setSelectedIndex(0));
+            Thread.sleep(300);
+            int wideWidth = uiModelCombo().getPreferredSize().width;
+            assertTrue(wideWidth > 250, "长名字把模型栏撑开（不再固定 180）：" + wideWidth);
+            assertTrue(uiModelCombo().getToolTipText().contains(longModel), "悬停提示带完整模型名");
+            captureGated("window-23-model-long-name.png",
+                    "模型栏自适应：长模型名 + 方案名把下拉撑到上限（320）；再长的部分悬停看完整名（tooltip 不进截图）。");
+            // 收窄：侧栏先钉到折叠（不折叠的话，窗口一缩分栏会把侧栏挤窄、把宽度还给输入区，
+            // 输入行反而收不下来），再按“当前输入区宽度”算目标，收到约 640px
+            edt(() -> {
+                WINDOW.getSidebar().setExpanded(false);
+                WINDOW.getSplitPane().setDividerLocation(Sidebar.COLLAPSED_WIDTH);
+            });
+            Thread.sleep(500);
+            int inputNow = uiModelCombo().getParent().getParent().getParent().getWidth();
+            int shrink = Math.max(0, inputNow - 640);
+            edt(() -> {
+                oldSize[0] = WINDOW.getWidth();
+                oldSize[1] = WINDOW.getHeight();
+                WINDOW.setSize(WINDOW.getWidth() - shrink, oldSize[1]);
+            });
+            Thread.sleep(600);
+            int narrowWidth = uiModelCombo().getPreferredSize().width;
+            assertTrue(narrowWidth < wideWidth, "窄窗下模型栏收窄：" + wideWidth + " → " + narrowWidth);
+            assertTrue(buttonFullyVisible("发送"), "窄窗下发送按钮仍完整可见（没被模型栏挤出去）");
+            captureGated("window-23b-model-narrow.png",
+                    "输入行收窄到约 640px：模型栏按余量收窄，权限模式/模型/强度/发送仍排在一行内，没有被挤掉或叠住。");
+            edt(() -> WINDOW.setSize(oldSize[0], oldSize[1]));
+            Thread.sleep(600);
+            assertTrue(uiModelCombo().getPreferredSize().width >= wideWidth - 20, "窗口恢复后模型栏宽度回到内容宽");
+        } finally {
+            profile.setModelMetas(before);
+            profile.setModel(beforeDefault);
+            edt(() -> WINDOW.retheme());
+            Thread.sleep(600);
+        }
     }
 
     /**
@@ -1371,6 +1576,32 @@ class WindowGuiTest {
             }
         }
         throw new AssertionError("没找到可点击的按钮: " + text);
+    }
+
+    /** 模型下拉（条目是 Window.ModelOption）：输入区宽度自适应/盖戳断言共用 */
+    private static javax.swing.JComboBox<?> uiModelCombo() {
+        List<Component> all = new ArrayList<>();
+        collectComponents(WINDOW, all);
+        for (Component component : all) {
+            if (component instanceof javax.swing.JComboBox<?> combo && combo.getItemCount() > 0
+                    && combo.getItemAt(0) instanceof Window.ModelOption) {
+                return combo;
+            }
+        }
+        throw new AssertionError("没找到模型下拉");
+    }
+
+    /** 组件树里首个"首项文本为该值"的下拉（思考强度=关闭 / 权限模式=计划模式），供用例直接点选 */
+    private static javax.swing.JComboBox<?> uiComboStartingWith(String firstItem) {
+        List<Component> all = new ArrayList<>();
+        collectComponents(WINDOW, all);
+        for (Component component : all) {
+            if (component instanceof javax.swing.JComboBox<?> combo && combo.getItemCount() > 0
+                    && firstItem.equals(String.valueOf(combo.getItemAt(0)))) {
+                return combo;
+            }
+        }
+        throw new AssertionError("没找到下拉: " + firstItem);
     }
 
     /** 把弹窗（非主窗）里显示中的输入框设为该值（工作区弹窗路径框断言用；只跳主窗防误命中） */
