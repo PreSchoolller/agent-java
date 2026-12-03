@@ -1,5 +1,6 @@
 package io.github.preschoolller.agentjava.core.repository;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer.OrderAnnotation;
 import org.junit.jupiter.api.Order;
@@ -59,11 +60,11 @@ class PersistenceTest {
         assertTrue(reloaded.getMessages().get(0).text().contains("\n"), "换行保留");
         assertEquals("回复", reloaded.getMessages().get(1).text(), "删尾后落盘内容");
         assertEquals("往返测试标题", reloaded.getTitle(), "标题");
-        Object mainRoot = JsonKit.parse(Files.readString(historyFile()));
-        for (Object item : (List<?>) ((Map<?, ?>) mainRoot).get("conversations")) {
+        Map<?, ?> mainRoot = JsonKit.parse(Files.readString(historyFile()), new TypeReference<Map<String, Object>>() {});
+        for (Object item : (List<?>) mainRoot.get("conversations")) {
             assertFalse(((Map<?, ?>) item).containsKey("messages"), "主文件不含messages字段");
         }
-        Object sessionRoot = JsonKit.parse(Files.readString(dir.resolve("sessions").resolve(convId)));
+        Object sessionRoot = JsonKit.parse(Files.readString(dir.resolve("sessions").resolve(convId)), new TypeReference<>() {});
         assertTrue(sessionRoot instanceof List<?> sessionList && sessionList.size() == 2
                 && "回复".equals(((Map<?, ?>) sessionList.get(1)).get("text")), "单会话文件承载消息");
     }
@@ -193,7 +194,7 @@ class PersistenceTest {
         assertTrue(!messages.get(0).isContextMarker() && !messages.get(4).isContextMarker()
                 && Conversation.ROLE_USER.equals(messages.get(2).role())
                 && Conversation.ROLE_AI.equals(messages.get(3).role()), "标记后依次是续轮 user 与 AI 占位卡，摘要落在标记后");
-        Object sessionRoot = JsonKit.parse(Files.readString(dir.resolve("sessions").resolve(markerId)));
+        Object sessionRoot = JsonKit.parse(Files.readString(dir.resolve("sessions").resolve(markerId)), new  TypeReference<List<?>>() {});
         assertTrue(sessionRoot instanceof List<?> sessionList && sessionList.size() == 5
                 && Message.Role.ROLE_CONTEXT_MANAGER.getRole().equals(((Map<?, ?>) sessionList.get(1)).get("role")),
                 "单会话文件承载标记");
